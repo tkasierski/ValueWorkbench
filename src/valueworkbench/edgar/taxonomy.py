@@ -75,7 +75,7 @@ INCOME_STATEMENT = [
         "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments",
     ]),
     L("IncomeTax", "Income tax expense", ["IncomeTaxExpenseBenefit"]),
-    L("NetIncome", "Net income", ["NetIncomeLoss", "ProfitLoss"]),
+    L("NetIncome", "Net income", ["NetIncomeLoss", "ProfitLoss", "NetIncomeLossAvailableToCommonStockholdersBasic"]),
     L("DilutedEPS", "Diluted EPS ($)", ["EarningsPerShareDiluted"], unit="USD/shares"),
     L("DilutedShares", "Diluted shares (weighted avg.)", ["WeightedAverageNumberOfDilutedSharesOutstanding"], unit="shares"),
 ]

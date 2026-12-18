@@ -1,31 +1,43 @@
-"""Main window: load a company, browse statements at the level of detail you want,
-see where any number came from, and override it with a note."""
+"""Main window.
+
+Layout (terminal-style, every side panel dockable):
+  command bar   type a ticker/CIK and Enter; Ctrl+K focuses it
+  header        ticker, company, data date, check status
+  function tabs Financials now; Buffett Style, Theoretical Loss, ... as they land
+  center        statements tree, collapsible from summary to detail
+  docks         Source (where a number came from), Checks (tie-outs),
+                Filed lines (statement lines not mapped yet; map them once per company)
+"""
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, QThread, Qt, Signal
-from PySide6.QtGui import QAction, QBrush, QColor, QFont
+from PySide6.QtGui import QAction, QBrush, QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QInputDialog, QLabel,
-    QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QToolBar, QTreeWidget,
-    QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QHBoxLayout,
+    QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+    QSpinBox, QTabBar, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..config import Settings
 from ..edgar.taxonomy import STATEMENTS, by_key
 from ..export import export_workbook, scale
+from ..edgar.checks import summarize
 from ..store import Store
-from ..workspace import CompanyData, apply_overrides, load_company
+from ..workspace import CompanyData, load_company, rebuild
+from . import theme
 
 KEY_ROLE = Qt.UserRole
-OVERRIDE_BRUSH = QBrush(QColor("#1f4e9c"))
-WARN_BRUSH = QBrush(QColor("#fff4ce"))
+STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
+FUNCTIONS = [("FINANCIALS", True), ("BUFFETT STYLE", False), ("THEORETICAL LOSS", False),
+             ("WHERE TO CARE", False), ("MOAT", False), ("CRITICAL FACTORS", False), ("JOURNAL", False)]
 
 
 def fmt(value: float | None, unit: str) -> str:
     if value is None:
         return ""
     v = value / scale(unit)
-    return f"{v:,.2f}" if unit == "USD/shares" else f"{v:,.1f}"
+    s = f"{abs(v):,.2f}" if unit == "USD/shares" else f"{abs(v):,.1f}"
+    return f"({s})" if v < 0 else s
 
 
 class SettingsDialog(QDialog):
@@ -36,15 +48,20 @@ class SettingsDialog(QDialog):
         form = QFormLayout(self)
         self.ua = QLineEdit(settings.sec_user_agent)
         self.ua.setPlaceholderText("Your Name your.email@example.com")
-        self.leases = QCheckBox("Include operating leases in total debt")
-        self.leases.setChecked(settings.include_operating_leases_in_debt)
         self.years = QSpinBox()
         self.years.setRange(3, 30)
         self.years.setValue(settings.history_years)
-        form.addRow(QLabel("SEC asks every tool that pulls its data to identify itself with a name and email."))
+        self.leases = QCheckBox("Include operating leases in total debt")
+        self.leases.setChecked(settings.include_operating_leases_in_debt)
+        self.filings = QCheckBox("Read each filing's own statements (catches company-specific tags; slower first load)")
+        self.filings.setChecked(settings.read_filings)
+        note = QLabel("SEC asks every tool that pulls its data to identify itself with a name and email.")
+        note.setObjectName("Meta")
+        form.addRow(note)
         form.addRow("SEC User-Agent", self.ua)
         form.addRow("Fiscal years shown", self.years)
         form.addRow(self.leases)
+        form.addRow(self.filings)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -55,8 +72,9 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, "Settings", "Please enter a name and an email address.")
             return
         self.settings.sec_user_agent = self.ua.text().strip()
-        self.settings.include_operating_leases_in_debt = self.leases.isChecked()
         self.settings.history_years = self.years.value()
+        self.settings.include_operating_leases_in_debt = self.leases.isChecked()
+        self.settings.read_filings = self.filings.isChecked()
         self.settings.save()
         super().accept()
 
@@ -64,6 +82,7 @@ class SettingsDialog(QDialog):
 class Loader(QObject):
     done = Signal(object)
     failed = Signal(str)
+    progress = Signal(str)
 
     def __init__(self, ticker: str, settings: Settings, refresh: bool):
         super().__init__()
@@ -71,11 +90,12 @@ class Loader(QObject):
 
     def run(self):
         try:
-            store = Store()  # SQLite connections must stay on the thread that made them
-            data = load_company(self.ticker, self.settings, store, refresh=self.refresh)
+            store = Store()  # SQLite connections stay on the thread that made them
+            data = load_company(self.ticker, self.settings, store, refresh=self.refresh,
+                                progress=self.progress.emit)
             store.close()
             self.done.emit(data)
-        except Exception as exc:  # shown to the user, not swallowed
+        except Exception as exc:  # shown to the user, never swallowed
             self.failed.emit(f"{type(exc).__name__}: {exc}")
 
 
@@ -83,68 +103,201 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("ValueWorkbench")
-        self.resize(1400, 850)
+        self.resize(1600, 940)
         self.settings = Settings.load()
         self.store = Store()
         self.data: CompanyData | None = None
         self.items = by_key()
         self._thread: QThread | None = None
+        self._col = 1
+        self.hide_empty = True
+        self.mono = theme.mono_font(10)
 
-        tb = QToolBar("Main")
-        self.addToolBar(tb)
-        self.ticker = QLineEdit()
-        self.ticker.setPlaceholderText("Ticker or CIK")
-        self.ticker.setMaximumWidth(160)
-        self.ticker.returnPressed.connect(lambda: self.load(False))
-        tb.addWidget(self.ticker)
-        for text, slot in [("Load", lambda: self.load(False)), ("Refresh from SEC", lambda: self.load(True)),
-                           ("Summary view", self.summary_view), ("Detail view", self.detail_view),
-                           ("Show/hide empty lines", self.toggle_empty),
-                           ("Export to Excel", self.export), ("Settings", self.open_settings)]:
-            act = QAction(text, self)
-            act.triggered.connect(slot)
-            tb.addAction(act)
+        central = QWidget()
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(self._command_bar())
+        outer.addWidget(self._header())
+        self.tabs = QTabBar()
+        self.tabs.setExpanding(False)
+        for i, (name, enabled) in enumerate(FUNCTIONS):
+            self.tabs.addTab(name)
+            self.tabs.setTabEnabled(i, enabled)
+            if not enabled:
+                self.tabs.setTabToolTip(i, "Coming in a later phase")
+        tabs_row = QWidget()
+        tl = QHBoxLayout(tabs_row)
+        tl.setContentsMargins(14, 0, 14, 0)
+        tl.addWidget(self.tabs)
+        tl.addStretch()
+        for text, slot in [("Summary", self.summary_view), ("Detail", self.detail_view),
+                           ("Empty lines", self.toggle_empty)]:
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            tl.addWidget(b)
+        outer.addWidget(tabs_row)
 
         self.tree = QTreeWidget()
         self.tree.setAlternatingRowColors(True)
-        self.tree.itemSelectionChanged.connect(self.show_source)
-        self.tree.currentItemChanged.connect(lambda *_: self.show_source())
+        self.tree.setUniformRowHeights(True)
         self.tree.itemClicked.connect(lambda item, col: self.show_source(col))
-        self.setCentralWidget(self.tree)
+        self.tree.currentItemChanged.connect(lambda *_: self.show_source())
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._tree_menu)
+        body = QWidget()
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(14, 6, 6, 10)
+        bl.addWidget(self.tree)
+        outer.addWidget(body, 1)
+        self.setCentralWidget(central)
 
-        dock = QDockWidget("Where this number came from", self)
+        self._source_dock()
+        self._checks_dock()
+        self._filed_dock()
+        checks = self.findChild(QDockWidget, "ChecksDock")
+        checks.raise_()
+        self.resizeDocks([checks], [380], Qt.Horizontal)
+
+        self.statusBar().showMessage("Ctrl+K: ticker or CIK   |   Right-click a number to override it   |   Values in $mm except per share")
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: (self.command.setFocus(), self.command.selectAll()))
+        if not self.settings.sec_user_agent:
+            self.open_settings()
+
+    # ----- chrome -----
+    def _command_bar(self) -> QWidget:
+        bar = QWidget()
+        bar.setObjectName("CommandBar")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(14, 10, 14, 10)
+        brand = QLabel("VALUE·WORKBENCH")
+        brand.setObjectName("Brand")
+        lay.addWidget(brand)
+        self.command = QLineEdit()
+        self.command.setObjectName("Command")
+        self.command.setPlaceholderText("Ticker or CIK, then Enter        Ctrl+K")
+        self.command.returnPressed.connect(lambda: self.load(False))
+        self.command.setMaximumWidth(520)
+        lay.addWidget(self.command, 1)
+        lay.addStretch()
+        self.chip_checks = QLabel("No company")
+        self.chip_checks.setObjectName("Chip")
+        self.chip_checks.setCursor(Qt.PointingHandCursor)
+        lay.addWidget(self.chip_checks)
+        for text, slot, primary in [("Refresh from SEC", lambda: self.load(True), False),
+                                    ("Export to Excel", self.export, True),
+                                    ("Settings", self.open_settings, False)]:
+            b = QPushButton(text)
+            if primary:
+                b.setObjectName("Primary")
+            b.clicked.connect(slot)
+            lay.addWidget(b)
+        return bar
+
+    def _header(self) -> QWidget:
+        w = QWidget()
+        w.setObjectName("Header")
+        lay = QHBoxLayout(w)
+        lay.setContentsMargins(18, 14, 18, 4)
+        self.h_ticker = QLabel("—")
+        self.h_ticker.setObjectName("Ticker")
+        self.h_name = QLabel("Load a company to begin")
+        self.h_name.setObjectName("CompanyName")
+        self.h_meta = QLabel("")
+        self.h_meta.setObjectName("Meta")
+        lay.addWidget(self.h_ticker)
+        lay.addSpacing(12)
+        col = QVBoxLayout()
+        col.addWidget(self.h_name)
+        col.addWidget(self.h_meta)
+        lay.addLayout(col)
+        lay.addStretch()
+        return w
+
+    def _source_dock(self):
+        dock = QDockWidget("SOURCE", self)
+        dock.setObjectName("SourceDock")
         panel = QWidget()
         lay = QVBoxLayout(panel)
         self.source_text = QPlainTextEdit()
         self.source_text.setReadOnly(True)
+        self.source_text.setFont(theme.mono_font(9))
         lay.addWidget(self.source_text)
-        self.btn_override = QPushButton("Override value...")
-        self.btn_override.clicked.connect(self.override)
-        self.btn_clear = QPushButton("Clear override")
-        self.btn_clear.clicked.connect(self.clear_override)
-        lay.addWidget(self.btn_override)
-        lay.addWidget(self.btn_clear)
+        row = QHBoxLayout()
+        b1 = QPushButton("Override value")
+        b1.clicked.connect(self.override)
+        b2 = QPushButton("Clear override")
+        b2.clicked.connect(self.clear_override)
+        row.addWidget(b1)
+        row.addWidget(b2)
+        lay.addLayout(row)
         dock.setWidget(panel)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
-        self._col = 1
-        self.hide_empty = True
 
-        self.statusBar().showMessage("Enter a ticker to load SEC data.")
-        if not self.settings.sec_user_agent:
-            self.open_settings()
+    def _checks_dock(self):
+        dock = QDockWidget("CHECKS", self)
+        dock.setObjectName("ChecksDock")
+        self.checks_table = QTableWidget(0, 3)
+        self.checks_table.setHorizontalHeaderLabels(["Period", "Check", "Detail"])
+        self.checks_table.verticalHeader().setVisible(False)
+        self.checks_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.checks_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.checks_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.checks_table.setWordWrap(True)
+        self.checks_table.verticalHeader().setDefaultSectionSize(26)
+        self.checks_table.itemClicked.connect(
+            lambda it: self.source_text.setPlainText(
+                f"CHECK  {self.checks_table.item(it.row(), 1).text()}\n"
+                f"PERIOD {self.checks_table.item(it.row(), 0).text()}\n\n"
+                f"{self.checks_table.item(it.row(), 2).text()}"))
+        dock.setWidget(self.checks_table)
+        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        self.chip_checks.mousePressEvent = lambda e: (dock.show(), dock.raise_())
+
+    def _filed_dock(self):
+        dock = QDockWidget("FILED LINES NOT MAPPED", self)
+        dock.setObjectName("FiledDock")
+        panel = QWidget()
+        lay = QVBoxLayout(panel)
+        hint = QLabel("Lines on the latest 10-K / 10-Q that match none of ours. Map one once and it applies to every year.")
+        hint.setObjectName("Meta")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        self.filed_table = QTableWidget(0, 3)
+        self.filed_table.setHorizontalHeaderLabels(["Stmt", "Filed label", "Latest $mm"])
+        self.filed_table.verticalHeader().setVisible(False)
+        self.filed_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.filed_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.filed_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.filed_table.verticalHeader().setDefaultSectionSize(24)
+        self.filed_table.setShowGrid(False)
+        lay.addWidget(self.filed_table)
+        row = QHBoxLayout()
+        b = QPushButton("Map to line…")
+        b.clicked.connect(self.map_selected)
+        u = QPushButton("Undo a mapping…")
+        u.clicked.connect(self.unmap)
+        row.addWidget(b)
+        row.addWidget(u)
+        lay.addLayout(row)
+        panel.setMinimumWidth(360)
+        dock.setWidget(panel)
+        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        self.tabifyDockWidget(self.findChild(QDockWidget, "ChecksDock"), dock)
 
     # ----- loading -----
     def load(self, refresh: bool):
-        text = self.ticker.text().strip()
+        text = self.command.text().strip()
         if not text:
             return
         if not self.settings.sec_user_agent and not self.open_settings():
             return
-        self.statusBar().showMessage(f"Loading {text.upper()} from {'SEC' if refresh else 'cache or SEC'}...")
+        self.statusBar().showMessage(f"Loading {text.upper()}…")
         self._thread = QThread(self)
         self._loader = Loader(text, self.settings, refresh)
         self._loader.moveToThread(self._thread)
         self._thread.started.connect(self._loader.run)
+        self._loader.progress.connect(self.statusBar().showMessage)
         self._loader.done.connect(self.on_loaded)
         self._loader.failed.connect(self.on_failed)
         self._loader.done.connect(self._thread.quit)
@@ -157,24 +310,38 @@ class MainWindow(QMainWindow):
 
     def on_loaded(self, data: CompanyData):
         self.data = data
-        self.setWindowTitle(f"ValueWorkbench - {data.name} ({data.ticker})")
-        cached = " (from local cache; use Refresh to re-pull)" if data.from_cache else ""
-        self.statusBar().showMessage(
-            f"{data.name} | CIK {data.cik} | SEC data fetched {data.fetched_at} UTC{cached} | $mm except per share")
+        self.setWindowTitle(f"ValueWorkbench — {data.ticker or data.cik}")
+        self.h_ticker.setText(data.ticker or data.cik)
+        self.h_name.setText(data.name)
+        st = data.statements
+        ltm = st.ltm_end.date().isoformat() if st.ltm_end is not None else "—"
+        cached = "  ·  from cache" if data.from_cache else ""
+        self.h_meta.setText(f"CIK {data.cik}  ·  LTM through {ltm}  ·  SEC data fetched {data.fetched_at[:16]} UTC{cached}  ·  $mm")
+        self.statusBar().showMessage("Loaded.")
+        self.refresh_views()
+
+    def refresh_views(self):
         self.populate()
+        self.populate_checks()
+        self.populate_filed()
 
     # ----- statement tree -----
     def populate(self):
         st = self.data.statements
         self.tree.clear()
         self.tree.setColumnCount(len(st.periods) + 1)
-        self.tree.setHeaderLabels(["Line"] + [p.label for p in st.periods])
-        bold = QFont()
-        bold.setBold(True)
+        self.tree.setHeaderLabels(["In millions of USD"] + [p.label for p in st.periods])
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        for c in range(1, len(st.periods) + 1):
+            header.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+            self.tree.headerItem().setTextAlignment(c, Qt.AlignRight | Qt.AlignVCenter)
+        section_font = theme.ui_font(10)
+        section_font.setBold(True)
         for section, roots in STATEMENTS.items():
-            head = QTreeWidgetItem([section])
-            head.setFont(0, bold)
-            head.setFirstColumnSpanned(True)
+            head = QTreeWidgetItem([section.upper()])
+            head.setFont(0, section_font)
+            head.setForeground(0, QBrush(QColor(theme.AMBER)))
             self.tree.addTopLevelItem(head)
             for root in roots:
                 self._add(head, root)
@@ -187,20 +354,22 @@ class MainWindow(QMainWindow):
         node = QTreeWidgetItem(parent, [line.label])
         node.setData(0, KEY_ROLE, line.key)
         if line.formula:
+            node.setForeground(0, QBrush(QColor(theme.MUTED)))
             node.setToolTip(0, line.note or "Derived line")
         for col, p in enumerate(st.periods, start=1):
             cell = st.cells.get((line.key, p.label))
+            node.setFont(col, self.mono)
+            node.setTextAlignment(col, Qt.AlignRight | Qt.AlignVCenter)
             if not cell:
                 continue
             node.setText(col, fmt(cell.shown, line.unit))
-            node.setTextAlignment(col, Qt.AlignRight | Qt.AlignVCenter)
-            if cell.override is not None:
-                node.setForeground(col, OVERRIDE_BRUSH)
-                f = node.font(col)
-                f.setBold(True)
-                node.setFont(col, f)
+            via = cell.sources[0].via if cell.sources else ""
+            if cell.override is not None or via == "your mapping":
+                node.setForeground(col, QBrush(QColor(theme.BLUE)))
+            elif p.kind == "LTM":
+                node.setForeground(col, QBrush(QColor(theme.ACCENT)))
             if cell.warnings:
-                node.setBackground(col, WARN_BRUSH)
+                node.setBackground(col, QBrush(QColor(theme.AMBER_BG)))
                 node.setToolTip(col, "\n".join(cell.warnings))
         for child in line.children:
             self._add(node, child)
@@ -234,6 +403,98 @@ class MainWindow(QMainWindow):
             visit(self.tree.topLevelItem(i))
         self.tree.resizeColumnToContents(0)
 
+    def _tree_menu(self, pos):
+        item = self.tree.itemAt(pos)
+        if not item or not item.data(0, KEY_ROLE):
+            return
+        self._col = self.tree.columnAt(pos.x()) or self._col
+        self.tree.setCurrentItem(item, self._col)
+        menu = QMenu(self)
+        menu.addAction("Override value…", self.override)
+        menu.addAction("Clear override", self.clear_override)
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    # ----- checks + filed lines -----
+    def populate_checks(self):
+        checks = [c for c in (self.data.checks or []) if c.status != "ok"]
+        order = {"fail": 0, "warn": 1}
+        checks.sort(key=lambda c: (order[c.status], c.period))
+        self.checks_table.setRowCount(len(checks))
+        color = {"fail": theme.RED, "warn": theme.AMBER}
+        for r, c in enumerate(checks):
+            for col, text in enumerate([c.period, c.name, c.detail]):
+                it = QTableWidgetItem(text)
+                if col < 2:
+                    it.setForeground(QBrush(QColor(color[c.status])))
+                it.setToolTip(c.detail)
+                self.checks_table.setItem(r, col, it)
+        self.checks_table.resizeColumnsToContents()
+        self.checks_table.resizeRowsToContents()
+        summary = summarize(self.data.checks or [])
+        fails = any(c.status == "fail" for c in self.data.checks or [])
+        warns = any(c.status == "warn" for c in self.data.checks or [])
+        self.chip_checks.setObjectName("ChipFail" if fails else "ChipWarn" if warns else "ChipOk")
+        self.chip_checks.setText(("●  " if (fails or warns) else "✓  ") + summary)
+        self.chip_checks.style().unpolish(self.chip_checks)
+        self.chip_checks.style().polish(self.chip_checks)
+
+    def populate_filed(self):
+        u = self.data.unmapped
+        if u is None or u.empty:
+            self.filed_table.setRowCount(0)
+            return
+        latest = u.sort_values("end", ascending=False).drop_duplicates(["statement", "concept"])
+        latest = latest.sort_values(["statement", "label"])
+        self.filed_table.setRowCount(len(latest))
+        self._filed_rows = latest.reset_index(drop=True)
+        for r, row in self._filed_rows.iterrows():
+            vals = [STATEMENT_NAMES.get(row["statement"], row["statement"]), row["label"],
+                    fmt(row["value"], "USD")]
+            for col, text in enumerate(vals):
+                it = QTableWidgetItem(str(text))
+                it.setToolTip(f"{row['label']}\n{row['concept']}\nperiod ending {row['end']}")
+                if col == 0:
+                    it.setForeground(QBrush(QColor(theme.MUTED)))
+                if col == 2:
+                    it.setFont(self.mono)
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.filed_table.setItem(r, col, it)
+        self.filed_table.resizeColumnToContents(0)
+        self.filed_table.resizeColumnToContents(2)
+
+    def map_selected(self):
+        rows = self.filed_table.selectionModel().selectedRows()
+        if not rows or not self.data:
+            return
+        row = self._filed_rows.iloc[rows[0].row()]
+        choices = [f"{i.label}  [{k}]" for k, i in self.items.items() if i.tags]
+        choice, ok = QInputDialog.getItem(self, "Map filed line",
+                                          f"'{row['label']}' ({row['concept']}) is the same as:", choices, 0, False)
+        if not ok:
+            return
+        key = choice.rsplit("[", 1)[1].rstrip("]")
+        self.store.set_tag_map(self.data.cik, row["concept"], key, f"mapped from label '{row['label']}'")
+        self._rebuild(f"Mapped {row['concept']} → {key} for {self.data.ticker or self.data.cik}.")
+
+    def unmap(self):
+        if not self.data:
+            return
+        current = self.store.tag_map(self.data.cik)
+        if not current:
+            QMessageBox.information(self, "Mappings", "No custom mappings for this company.")
+            return
+        choices = [f"{c}  →  {k}" for c, k in current.items()]
+        choice, ok = QInputDialog.getItem(self, "Undo a mapping", "Remove:", choices, 0, False)
+        if ok:
+            concept = choice.split("  →  ")[0]
+            self.store.set_tag_map(self.data.cik, concept, None, "removed")
+            self._rebuild(f"Removed mapping for {concept}.")
+
+    def _rebuild(self, message: str):
+        rebuild(self.data, self.settings, self.store)
+        self.refresh_views()
+        self.statusBar().showMessage(message)
+
     # ----- provenance + overrides -----
     def _selected(self):
         item = self.tree.currentItem()
@@ -254,29 +515,36 @@ class MainWindow(QMainWindow):
             self.source_text.setPlainText("")
             return
         line = self.items[key]
-        lines = [f"{line.label}  [{key}]", f"Period: {period or '(click a number)'}"]
-        if line.tags:
-            lines.append("Tags tried, in order: " + ", ".join(line.tags))
-        if line.note:
-            lines.append(line.note)
+        out = [f"{line.label}", f"[{key}]  ·  {period or 'click a number'}", ""]
         if cell:
-            lines.append("")
-            lines.append(f"Value: {fmt(cell.value, line.unit)}")
+            out.append(f"VALUE        {fmt(cell.value, line.unit)}")
             if cell.override is not None:
-                lines.append(f"YOUR OVERRIDE: {fmt(cell.override, line.unit)}")
+                out.append(f"YOUR VALUE   {fmt(cell.override, line.unit)}")
                 ov = self.store.current_overrides(self.data.cik).get((key, period))
                 if ov:
-                    lines.append(f"  note: {ov[1] or '-'}  (set {ov[2]})")
+                    out.append(f"  why: {ov[1] or '—'}  ({ov[2][:16]})")
             for s in cell.sources:
-                label = self.data.tag_labels.get(s.tag, s.tag)
-                span = f"{s.start} to {s.end}" if s.start else f"as of {s.end}"
-                lines.append(f"- {s.role}: {s.form} filed {s.filed}, accession {s.accn}")
-                lines.append(f"    {s.tag} ({label}), {span}, raw {s.val:,.0f}")
+                out.append("")
+                out.append(f"{s.role:<7}{s.form} filed {s.filed}")
+                out.append(f"       accession {s.accn}")
+                out.append(f"       {s.tag}")
+                if s.label:
+                    out.append(f"       “{s.label}”")
+                span = f"{s.start} → {s.end}" if s.start else f"as of {s.end}"
+                out.append(f"       {span}   raw {s.val:,.0f}")
+                out.append(f"       matched by: {s.via}")
             if cell.derived_from:
-                lines.append("Derived from: " + ", ".join(self.items[k].label for k in cell.derived_from))
+                out.append("")
+                out.append("DERIVED FROM " + ", ".join(self.items[k].label for k in cell.derived_from))
             for w in cell.warnings:
-                lines.append(f"! {w}")
-        self.source_text.setPlainText("\n".join(lines))
+                out.append("")
+                out.append(f"⚠ {w}")
+        if line.tags:
+            out.append("")
+            out.append("Tags tried in order: " + ", ".join(line.tags))
+        if line.note:
+            out.append(line.note)
+        self.source_text.setPlainText("\n".join(out))
 
     def override(self):
         key, period, cell = self._selected()
@@ -285,27 +553,21 @@ class MainWindow(QMainWindow):
         line = self.items[key]
         unit_note = "$ per share" if line.unit == "USD/shares" else "$mm (shares in mm)"
         current = (cell.shown or 0) / scale(line.unit)
-        value, ok = QInputDialog.getDouble(self, "Override", f"{line.label}, {period} in {unit_note}:", current, -1e12, 1e12, 3)
+        value, ok = QInputDialog.getDouble(self, "Override", f"{line.label}, {period} in {unit_note}:",
+                                           current, -1e12, 1e12, 3)
         if not ok:
             return
         note, ok = QInputDialog.getText(self, "Override", "Why? (saved with the override)")
         if not ok:
             return
         self.store.set_override(self.data.cik, key, period, value * scale(line.unit), note)
-        self.reapply()
+        self._rebuild(f"Override saved for {line.label}, {period}.")
 
     def clear_override(self):
         key, period, cell = self._selected()
         if cell and cell.override is not None:
             self.store.set_override(self.data.cik, key, period, None, "cleared")
-            self.reapply()
-
-    def reapply(self):
-        for cell in self.data.statements.cells.values():
-            cell.override = None
-        apply_overrides(self.data.statements, self.store.current_overrides(self.data.cik))
-        self.populate()
-        self.show_source()
+            self._rebuild("Override cleared.")
 
     # ----- misc -----
     def export(self):

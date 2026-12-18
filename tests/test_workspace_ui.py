@@ -31,7 +31,7 @@ def env(tmp_path, monkeypatch, rol_payload):
 def test_load_override_export(env, tmp_path):
     store, s, client = env
     store.set_override("0000084839", "Capex", "FY2025", 50e6, "test")
-    data = load_company("ROL", s, store, client=client)
+    data = load_company("ROL", s, store, client=client, filings_fetcher=False)
     assert data.statements.value("Capex", "FY2025") == 50e6
     assert data.statements.cells[("Capex", "FY2025")].value == pytest.approx(28_086_000)
     out = export_workbook(data, tmp_path / "rol.xlsx")
@@ -50,9 +50,12 @@ def test_window_populates(env, monkeypatch):
 
     store, s, client = env
     s.save()
+    from valueworkbench.ui import theme
+
     app = QApplication.instance() or QApplication([])
+    theme.apply(app)
     win = MainWindow()
-    win.on_loaded(load_company("ROL", s, store, client=client))
+    win.on_loaded(load_company("ROL", s, store, client=client, filings_fetcher=False))
     assert win.tree.topLevelItemCount() == 4
     assert win.tree.headerItem().text(win.tree.columnCount() - 1) == "LTM Sep-2026"
     win.detail_view()

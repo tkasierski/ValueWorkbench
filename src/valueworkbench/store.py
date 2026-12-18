@@ -45,6 +45,21 @@ CREATE TABLE IF NOT EXISTS overrides (
     note TEXT,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS filing_rows (
+    cik TEXT NOT NULL,
+    accn TEXT, form TEXT, filed TEXT, statement TEXT, concept TEXT, label TEXT,
+    standard_concept TEXT, parent_concept TEXT, "end" TEXT, ptype TEXT, value REAL,
+    saved_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS filing_rows_by_cik ON filing_rows (cik, accn);
+CREATE TABLE IF NOT EXISTS tag_map (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cik TEXT NOT NULL,
+    concept TEXT NOT NULL,      -- e.g. msft_DepreciationAmortizationAndOther
+    line_key TEXT,              -- NULL = mapping removed
+    note TEXT,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     cik TEXT NOT NULL,
@@ -121,6 +136,42 @@ class Store:
                 out.pop((key, period), None)
             else:
                 out[(key, period)] = (value, note, created)
+        return out
+
+    # ----- filing-level statement rows -----
+    def known_accns(self, cik: str) -> set[str]:
+        return {r[0] for r in self.db.execute("SELECT DISTINCT accn FROM filing_rows WHERE cik=?", (cik,))}
+
+    def save_filing_rows(self, cik: str, rows: pd.DataFrame):
+        if rows is None or rows.empty:
+            return
+        now = _now()
+        recs = [(cik, r.accn, r.form, r.filed, r.statement, r.concept, r.label, r.standard_concept,
+                 r.parent_concept, r.end, r.ptype, None if pd.isna(r.value) else float(r.value), now)
+                for r in rows.itertuples(index=False)]
+        self.db.executemany("INSERT INTO filing_rows VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", recs)
+        self.db.commit()
+
+    def filing_rows(self, cik: str) -> pd.DataFrame:
+        from .edgar.filings import ROW_COLUMNS
+        df = pd.read_sql_query(
+            "SELECT accn, form, filed, statement, concept, label, standard_concept, parent_concept, \"end\", ptype, value "
+            "FROM filing_rows WHERE cik=? AND statement <> '' AND value IS NOT NULL", self.db, params=(cik,))
+        return df[ROW_COLUMNS] if not df.empty else pd.DataFrame(columns=ROW_COLUMNS)
+
+    # ----- your per-company tag mappings -----
+    def set_tag_map(self, cik: str, concept: str, line_key: str | None, note: str = ""):
+        self.db.execute("INSERT INTO tag_map (cik, concept, line_key, note, created_at) VALUES (?,?,?,?,?)",
+                        (cik, concept, line_key, note, _now()))
+        self.db.commit()
+
+    def tag_map(self, cik: str) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for concept, key in self.db.execute("SELECT concept, line_key FROM tag_map WHERE cik=? ORDER BY id", (cik,)):
+            if key is None:
+                out.pop(concept, None)
+            else:
+                out[concept] = key
         return out
 
     def add_note(self, cik: str, topic: str, body: str):

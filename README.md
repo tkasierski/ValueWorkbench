@@ -17,6 +17,21 @@ one came from, and leaves every judgment call to you.
 - Export to Excel: an `EDGAR_Raw` sheet in the same layout as `first_pass_model.xlsx`,
   plus `Statements` and `Sources` sheets.
 
+**Company-specific tags (Phase 2a).** The app also reads each 10-K and 10-Q's own
+statements (parsed with [EdgarTools](https://github.com/dgunning/edgartools), MIT).
+That keeps company-made tags and the filing's own labels. Lines are matched in this order:
+
+1. your saved choice for that company ("Filed lines not mapped" panel, then "Map to line…")
+2. our curated us-gaap tags (`edgar/taxonomy.py`)
+3. EdgarTools' standard concepts, as a fallback
+
+Anything still unmatched is listed with the filing's label, so nothing disappears.
+**Checks** then confirm the statements hang together: essential lines present,
+assets = liabilities + equity, gross profit and net income tie, and the face statement
+agrees with SEC companyfacts. It also warns when a key line came from a note while the
+statement shows a different, unmapped line (for example, MSFT's
+"Depreciation, amortization, and other"). Each filing is downloaded once and stored.
+
 The rules for picking values (10-K only for annual, latest filing wins, tag priority,
 LTM = FY + YTD - prior YTD) match the template's Power Query. The test suite checks
 the results against your ROL template.
@@ -56,7 +71,11 @@ src/valueworkbench/
   edgar/client.py      SEC fetch + cache (ticker -> CIK, companyfacts)
   edgar/facts.py       flatten JSON -> one table of facts
   edgar/taxonomy.py    the line-item tree (edit here to add lines/tags)
+  edgar/filings.py     each filing's own statements (EdgarTools), stored by accession
+  edgar/mapping.py     filed line -> our line (yours > curated > EdgarTools)
+  edgar/checks.py      tie-out checks
   edgar/statements.py  FY + LTM reconstruction with provenance
+  ui/theme.py          dark terminal theme
   store.py             SQLite
   workspace.py         load a company end to end
   export.py            Excel export

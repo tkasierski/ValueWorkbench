@@ -39,6 +39,8 @@ class Source:
     start: str | None
     end: str
     val: float
+    label: str = ""   # the filing's own label (face-statement rows)
+    via: str = "SEC companyfacts"  # how the value was matched to this line
 
 
 @dataclass
@@ -151,12 +153,68 @@ def quarter_values(facts: pd.DataFrame, item: LineItem, q_end: pd.Timestamp):
     return None, None
 
 
-def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
-          include_leases_in_debt: bool = False) -> StatementSet:
-    items = [i for i in all_items() if i.tags]
-    annual = {i.key: annual_values(facts, i) for i in items}
+def _filed_src(role: str, r) -> Source:
+    return Source(role=role, tag=r["concept"], form=str(r["form"]), accn=str(r["accn"]), filed=str(r["filed"]),
+                  start=None, end=str(r["end"]), val=float(r["value"]), label=str(r["label"]),
+                  via=str(r["map_source"]))
 
-    # Fiscal years come from revenue first (most reliable), else any income line, else assets.
+
+def _filed_annual(filed: pd.DataFrame | None, item: LineItem) -> dict[pd.Timestamp, tuple[float, Source]]:
+    if filed is None or filed.empty:
+        return {}
+    from .mapping import pick
+    m = pick(filed[filed["form"].astype(str).str.startswith("10-K")], item.key)
+    m = m[m["ptype"] == ("I" if item.kind == INSTANT else "FY")]
+    return {pd.Timestamp(r["end"]): (float(r["value"]), _filed_src("FY", r)) for _, r in m.iterrows()}
+
+
+def _filed_quarter(filed: pd.DataFrame | None, item: LineItem, q_end: pd.Timestamp):
+    """(current, prior-year) as (value, Source) pairs from the latest 10-Q's face statements."""
+    if filed is None or filed.empty:
+        return None, None
+    from .mapping import pick
+    q = filed[filed["form"].astype(str).str.startswith("10-Q")]
+    m = pick(q, item.key)
+    if m.empty:
+        return None, None
+    ends = pd.to_datetime(m["end"])
+    if item.kind == INSTANT:
+        wanted = ["I"]
+    elif item.key == "DilutedShares":
+        wanted = ["Q"]
+    else:  # year-to-date; a first-quarter 10-Q only has the quarter
+        wanted = ["YTD"] if (m["ptype"] == "YTD").any() else ["Q"]
+    m = m[m["ptype"].isin(wanted)]
+    ends = pd.to_datetime(m["end"])
+    cur = m[ends == q_end]
+    py = m[((q_end - ends).dt.days - 365).abs() <= 10]
+    role_cur = "BAL" if item.kind == INSTANT else ("Q" if item.key == "DilutedShares" else "YTD")
+    role_py = "BAL_PY" if item.kind == INSTANT else ("Q" if item.key == "DilutedShares" else "YTD_PY")
+    c = (float(cur.iloc[0]["value"]), _filed_src(role_cur, cur.iloc[0])) if not cur.empty else None
+    p = (float(py.iloc[0]["value"]), _filed_src(role_py, py.iloc[0])) if not py.empty else None
+    return c, p
+
+
+def _differs(a: float, b: float, tol: float = 0.005) -> bool:
+    return abs(a - b) > tol * max(abs(a), abs(b), 1.0)
+
+
+def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
+          include_leases_in_debt: bool = False, filed: pd.DataFrame | None = None) -> StatementSet:
+    """Rebuild statements. `filed` (optional) is mapping.map_rows() output from the filings themselves;
+    where it has a value it wins (it is what the company printed), and companyfacts fills the gaps."""
+    items = [i for i in all_items() if i.tags]
+    annual: dict[str, dict] = {}
+    conflicts: dict[tuple[str, pd.Timestamp], str] = {}
+    for i in items:
+        merged = dict(annual_values(facts, i)) if facts is not None and not facts.empty else {}
+        for end, (val, src) in _filed_annual(filed, i).items():
+            if end in merged and src.via != "your mapping" and _differs(merged[end][0], val):
+                conflicts[(i.key, end)] = (f"Face statement shows {val:,.0f}; SEC companyfacts tag "
+                                           f"{merged[end][1].tag} shows {merged[end][0]:,.0f}.")
+            merged[end] = (val, src)
+        annual[i.key] = merged
+
     fy_ends: set[pd.Timestamp] = set()
     for key in ("Revenue", "NetIncome", "Assets"):
         fy_ends = set(annual.get(key, {}))
@@ -170,10 +228,23 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
     for i in items:
         for p in periods:
             hit = annual[i.key].get(p.end)
-            cells[(i.key, p.label)] = Cell(hit[0], [hit[1]]) if hit else Cell(None)
+            cell = Cell(hit[0], [hit[1]]) if hit else Cell(None)
+            if (i.key, p.end) in conflicts:
+                cell.warnings.append(conflicts[(i.key, p.end)])
+            cells[(i.key, p.label)] = cell
 
     # ----- LTM -----
-    q_end = latest_quarter_end(facts, items)
+    q_ends = []
+    if facts is not None and not facts.empty:
+        qe = latest_quarter_end(facts, items)
+        if qe is not None:
+            q_ends.append(qe)
+    if filed is not None and not filed.empty:
+        fq = filed[filed["form"].astype(str).str.startswith("10-Q") & filed["ptype"].isin(["YTD", "Q", "I"])]
+        if not fq.empty:
+            q_ends.append(pd.to_datetime(fq["end"]).max())
+    q_end = max(q_ends) if q_ends else None
+
     ltm_parts: dict[str, dict[str, Cell]] = {}
     ltm_end = None
     if last_fy_end is not None:
@@ -181,32 +252,34 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
             ltm_end = q_end
             ltm = Period(f"LTM {q_end:%b-%Y}", "LTM", q_end, q_end.year)
             for i in items:
-                cur, py = quarter_values(facts, i, q_end)
+                cur, py = _filed_quarter(filed, i, q_end)
+                if (cur is None or py is None) and facts is not None and not facts.empty:
+                    fc, fp = quarter_values(facts, i, q_end)
+                    role_c = "BAL" if i.kind == INSTANT else ("Q" if i.key == "DilutedShares" else "YTD")
+                    role_p = "BAL_PY" if i.kind == INSTANT else ("Q" if i.key == "DilutedShares" else "YTD_PY")
+                    if cur is None and fc is not None:
+                        cur = (float(fc["val"]), _src(role_c, fc))
+                    if py is None and fp is not None:
+                        py = (float(fp["val"]), _src(role_p, fp))
                 parts: dict[str, Cell] = {}
-                if i.kind == INSTANT:
+                if i.kind == INSTANT or i.key == "DilutedShares":
+                    k_cur, k_py = ("BAL", "BAL_PY") if i.kind == INSTANT else ("YTD", "YTD_PY")
                     if cur is not None:
-                        parts["BAL"] = Cell(float(cur["val"]), [_src("BAL", cur)])
-                        if py is not None:
-                            parts["BAL_PY"] = Cell(float(py["val"]), [_src("BAL_PY", py)])
-                    cell = parts.get("BAL", Cell(None))
-                elif i.key == "DilutedShares":
-                    if cur is not None:
-                        parts["YTD"] = Cell(float(cur["val"]), [_src("Q", cur)])
-                        if py is not None:
-                            parts["YTD_PY"] = Cell(float(py["val"]), [_src("Q", py)])
-                    cell = parts.get("YTD", Cell(None))
+                        parts[k_cur] = Cell(cur[0], [cur[1]])
+                    if py is not None:
+                        parts[k_py] = Cell(py[0], [py[1]])
+                    cell = parts.get(k_cur, Cell(None))
                 else:
                     fy = annual[i.key].get(last_fy_end)
                     if cur is not None:
-                        parts["YTD"] = Cell(float(cur["val"]), [_src("YTD", cur)])
+                        parts["YTD"] = Cell(cur[0], [cur[1]])
                     if py is not None:
-                        parts["YTD_PY"] = Cell(float(py["val"]), [_src("YTD_PY", py)])
+                        parts["YTD_PY"] = Cell(py[0], [py[1]])
                     if fy and cur is not None and py is not None:
-                        cell = Cell(fy[0] + float(cur["val"]) - float(py["val"]),
-                                    [fy[1], _src("YTD", cur), _src("YTD_PY", py)])
-                        if cur["start"] is not None and pd.notna(cur["start"]):
-                            if abs((cur["start"] - last_fy_end).days - 1) > 7:
-                                cell.warnings.append("YTD period does not start right after the last fiscal year end.")
+                        cell = Cell(fy[0] + cur[0] - py[0], [fy[1], cur[1], py[1]])
+                        start = cur[1].start
+                        if start and abs((pd.Timestamp(start) - last_fy_end).days - 1) > 7:
+                            cell.warnings.append("YTD period does not start right after the last fiscal year end.")
                     elif fy is None and cur is None:
                         cell = Cell(None)  # not filed at all; nothing to warn about
                     elif cur is None:
@@ -222,7 +295,8 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
             for i in items:
                 src = cells[(i.key, f"FY{last_fy_end.year}")]
                 cells[(i.key, ltm.label)] = Cell(src.value, list(src.sources),
-                                                 warnings=["LTM equals the latest fiscal year (no newer 10-Q)."])
+                                                 warnings=["LTM equals the latest fiscal year (no newer 10-Q)."]
+                                                 if src.value is not None else [])
         periods.append(ltm)
 
     # ----- Derived lines -----

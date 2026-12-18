@@ -32,6 +32,8 @@ class Settings:
     include_operating_leases_in_debt: bool = False
     # How many fiscal years of history to show.
     history_years: int = 10
+    # Read each 10-K/10-Q's own statements (slower first load, catches company-specific tags).
+    read_filings: bool = True
     extra: dict = field(default_factory=dict)
 
     @classmethod
