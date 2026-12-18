@@ -1,0 +1,136 @@
+"""Local SQLite store: every pull, every fact, and every user override, with dates.
+
+One file (workbench.db in the data folder). Raw facts are kept per fetch so a
+number shown months ago can still be traced to exactly what SEC served then.
+"""
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pandas as pd
+
+from .config import data_dir
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS companies (
+    cik TEXT PRIMARY KEY,
+    ticker TEXT,
+    name TEXT,
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS fetches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cik TEXT NOT NULL,
+    source TEXT NOT NULL,       -- e.g. 'sec-companyfacts'
+    url TEXT,
+    fetched_at TEXT NOT NULL,   -- when SEC served it (UTC)
+    sha256 TEXT,
+    UNIQUE (cik, source, sha256)
+);
+CREATE TABLE IF NOT EXISTS facts (
+    fetch_id INTEGER NOT NULL REFERENCES fetches(id),
+    taxonomy TEXT, tag TEXT, unit TEXT,
+    start TEXT, "end" TEXT, val REAL,
+    form TEXT, fy INTEGER, fp TEXT, filed TEXT, accn TEXT, frame TEXT
+);
+CREATE INDEX IF NOT EXISTS facts_by_tag ON facts (fetch_id, tag);
+CREATE TABLE IF NOT EXISTS overrides (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cik TEXT NOT NULL,
+    line_key TEXT NOT NULL,
+    period_label TEXT NOT NULL,
+    value REAL,                 -- NULL = override removed
+    note TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cik TEXT NOT NULL,
+    topic TEXT NOT NULL,        -- e.g. 'journal', 'moat', 'critical-factor'
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class Store:
+    def __init__(self, path: Path | None = None):
+        self.path = path or (data_dir() / "workbench.db")
+        self.db = sqlite3.connect(self.path)
+        self.db.executescript(SCHEMA)
+
+    def close(self):
+        self.db.close()
+
+    def upsert_company(self, cik: str, ticker: str, name: str):
+        self.db.execute(
+            "INSERT INTO companies (cik, ticker, name, updated_at) VALUES (?,?,?,?) "
+            "ON CONFLICT(cik) DO UPDATE SET ticker=excluded.ticker, name=excluded.name, updated_at=excluded.updated_at",
+            (cik, ticker, name, _now()),
+        )
+        self.db.commit()
+
+    def save_facts(self, cik: str, facts: pd.DataFrame, fetched_at: str, url: str, sha256: str,
+                   source: str = "sec-companyfacts") -> int:
+        """Store a fetch and its facts. Re-saving identical content is a no-op."""
+        row = self.db.execute("SELECT id FROM fetches WHERE cik=? AND source=? AND sha256=?",
+                              (cik, source, sha256)).fetchone()
+        if row:
+            return row[0]
+        cur = self.db.execute("INSERT INTO fetches (cik, source, url, fetched_at, sha256) VALUES (?,?,?,?,?)",
+                              (cik, source, url, fetched_at, sha256))
+        fetch_id = cur.lastrowid
+
+        def iso(v):
+            return None if pd.isna(v) else pd.Timestamp(v).date().isoformat()
+
+        records = [
+            (fetch_id, r.taxonomy, r.tag, r.unit, iso(r.start), iso(r.end), r.val, r.form,
+             None if pd.isna(r.fy) else int(r.fy), r.fp, iso(r.filed), r.accn, r.frame)
+            for r in facts.itertuples(index=False)
+        ]
+        self.db.executemany("INSERT INTO facts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", records)
+        self.db.commit()
+        return fetch_id
+
+    def latest_fetch(self, cik: str, source: str = "sec-companyfacts") -> tuple[int, str] | None:
+        return self.db.execute(
+            "SELECT id, fetched_at FROM fetches WHERE cik=? AND source=? ORDER BY fetched_at DESC, id DESC LIMIT 1",
+            (cik, source)).fetchone()
+
+    def set_override(self, cik: str, line_key: str, period_label: str, value: float | None, note: str = ""):
+        self.db.execute(
+            "INSERT INTO overrides (cik, line_key, period_label, value, note, created_at) VALUES (?,?,?,?,?,?)",
+            (cik, line_key, period_label, value, note, _now()))
+        self.db.commit()
+
+    def current_overrides(self, cik: str) -> dict[tuple[str, str], tuple[float, str, str]]:
+        """Latest override per (line, period); removed ones (value NULL) are dropped. History stays in the table."""
+        rows = self.db.execute(
+            "SELECT line_key, period_label, value, note, created_at FROM overrides WHERE cik=? ORDER BY id", (cik,)
+        ).fetchall()
+        out = {}
+        for key, period, value, note, created in rows:
+            if value is None:
+                out.pop((key, period), None)
+            else:
+                out[(key, period)] = (value, note, created)
+        return out
+
+    def add_note(self, cik: str, topic: str, body: str):
+        self.db.execute("INSERT INTO notes (cik, topic, body, created_at) VALUES (?,?,?,?)", (cik, topic, body, _now()))
+        self.db.commit()
+
+    def notes(self, cik: str, topic: str | None = None) -> list[tuple[str, str, str]]:
+        q = "SELECT topic, body, created_at FROM notes WHERE cik=?"
+        args: list = [cik]
+        if topic:
+            q += " AND topic=?"
+            args.append(topic)
+        return self.db.execute(q + " ORDER BY id", args).fetchall()

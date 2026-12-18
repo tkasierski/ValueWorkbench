@@ -1,0 +1,76 @@
+# ValueWorkbench
+
+A Windows desktop workbench for value-investing research. It's built to help you do
+the thinking, not to do it for you: it pulls the numbers, shows exactly where each
+one came from, and leaves every judgment call to you.
+
+**Phase 1 (this version):** the SEC EDGAR engine.
+
+- Type a ticker (or CIK) and it pulls SEC's XBRL "company facts". This is the same
+  source your Excel Power Query uses.
+- It rebuilds the income statement, balance sheet and cash flow for 10 fiscal years
+  plus LTM, as a tree you can collapse to a summary or expand into detail.
+- Click any number to see its filing: form, accession number, filed date, XBRL tag
+  and period.
+- Override any number with a note. The original value and every override (with a
+  timestamp) are kept.
+- Export to Excel: an `EDGAR_Raw` sheet in the same layout as `first_pass_model.xlsx`,
+  plus `Statements` and `Sources` sheets.
+
+The rules for picking values (10-K only for annual, latest filing wins, tag priority,
+LTM = FY + YTD - prior YTD) match the template's Power Query. The test suite checks
+the results against your ROL template.
+
+## Install (home PC, one time)
+
+1. Install Python 3.12 from python.org. Tick **"Add python.exe to PATH"**.
+2. Open PowerShell in this folder and run:
+
+   ```powershell
+   py -m venv .venv
+   .venv\Scripts\pip install -e ".[dev]"
+   ```
+
+3. Start it with `run.bat`, or with `.venv\Scripts\valueworkbench`.
+
+On first launch it asks for your SEC User-Agent (your name and email). SEC requires
+this from any tool that pulls its data.
+
+To build a standalone `.exe`, run `build_exe.bat`. It writes
+`dist\ValueWorkbench\ValueWorkbench.exe`.
+
+## Where data lives
+
+`%APPDATA%\ValueWorkbench\` contains:
+
+- `workbench.db`: SQLite with every fetch, fact, override and note.
+- `cache\edgar\`: raw SEC JSON with its fetch time.
+- `settings.json`
+
+Back up that folder and you've backed up everything.
+
+## Layout
+
+```
+src/valueworkbench/
+  edgar/client.py      SEC fetch + cache (ticker -> CIK, companyfacts)
+  edgar/facts.py       flatten JSON -> one table of facts
+  edgar/taxonomy.py    the line-item tree (edit here to add lines/tags)
+  edgar/statements.py  FY + LTM reconstruction with provenance
+  store.py             SQLite
+  workspace.py         load a company end to end
+  export.py            Excel export
+  ui/main_window.py    desktop window (PySide6)
+tests/                 pytest; fixtures rebuilt from the ROL template
+```
+
+To add a line item, add it to `taxonomy.py` with its candidate tags in priority order.
+Add new tags at the end of an existing list so current results don't shift.
+
+## Roadmap
+
+1. EDGAR engine (this version)
+2. Buffett Style (owner earnings; maintenance capex = total capex incl. acquisitions minus growth capex), Theoretical Loss, Summary
+3. Qualitative-first workflow: expanded moat scorecard, critical factors (TAP), Where to Care, catalysts, sources of insight, decision journal
+4. Morningstar screen import, comps, relative P/E, portfolio risk
+5. Investor wisdom library
