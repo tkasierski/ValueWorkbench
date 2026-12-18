@@ -11,14 +11,17 @@ import math
 
 from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from datetime import date
+
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QPushButton, QSizePolicy,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QButtonGroup, QComboBox, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QPushButton,
+    QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .. import market
 from . import theme
 from .buffett_page import card
+from .panels import PanelPage
 
 
 def mult(v, kind):
@@ -41,15 +44,17 @@ class GrowthChart(QWidget):
         self.setMinimumHeight(150)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.lines: list[tuple[str, list[float], str]] = []
+        self.span = ("", "")
 
-    def set_lines(self, lines):
+    def set_lines(self, lines, span=("", "")):
         self.lines = [x for x in lines if x[1]]
+        self.span = span
         self.update()
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = self.rect().adjusted(6, 22, -44, -8)
+        r = self.rect().adjusted(6, 22, -44, -20)
         if not self.lines:
             p.setPen(QColor(theme.FAINT))
             p.drawText(self.rect(), Qt.AlignCenter, "No price history yet")
@@ -73,22 +78,24 @@ class GrowthChart(QWidget):
             p.drawText(QPointF(r.right() + 4, y_of(ys[-1]) + 4), f"{ys[-1]:.2f}")
             p.drawText(QPointF(lx, 14), f"— {name}")
             lx += p.fontMetrics().horizontalAdvance(f"— {name}") + 18
+        p.setPen(QColor(theme.FAINT))
+        p.drawText(QPointF(r.left(), r.bottom() + 15), self.span[0])
+        w = p.fontMetrics().horizontalAdvance(self.span[1])
+        p.drawText(QPointF(r.right() - w, r.bottom() + 15), self.span[1])
 
 
-class OverviewPage(QWidget):
+class OverviewPage(PanelPage):
+    page_key = "overview"
     notes_changed = Signal(str)
     refresh_market = Signal()
 
     def __init__(self):
         super().__init__()
         self.mono = theme.mono_font(10)
-        root = QHBoxLayout(self)
-        root.setContentsMargins(14, 8, 6, 10)
-        root.setSpacing(10)
+        self.period, self.freq = "5Y", "auto"
 
-        # left: what it does
-        left = QVBoxLayout()
-        what, wl = card("WHAT IT DOES")
+        # what it does
+        what, wl = card()
         self.tags = QLabel("")
         self.tags.setStyleSheet(f"color: {theme.MUTED}; background: transparent;")
         self.tags.setWordWrap(True)
@@ -97,12 +104,18 @@ class OverviewPage(QWidget):
         self.summary.setStyleSheet(f"background: transparent; border: none; color: {theme.TEXT};")
         wl.addWidget(self.tags)
         wl.addWidget(self.summary, 1)
+        row = QHBoxLayout()
         self.src = QLabel("")
         self.src.setStyleSheet(f"color: {theme.FAINT}; background: transparent;")
-        wl.addWidget(self.src)
-        left.addWidget(what, 3)
+        row.addWidget(self.src, 1)
+        self.more = QPushButton("Full description")
+        self.more.setCheckable(True)
+        self.more.toggled.connect(lambda _: self._show_summary())
+        row.addWidget(self.more)
+        wl.addLayout(row)
+        p_what = self.add_panel("what", "WHAT IT DOES", what, Qt.LeftDockWidgetArea)
 
-        mine, ml = card("IN YOUR WORDS")
+        mine, ml = card()
         hint = QLabel("How does it make money, who pays, and why do they keep paying? Saved per company.")
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color: {theme.MUTED}; background: transparent;")
@@ -111,16 +124,10 @@ class OverviewPage(QWidget):
         self.notes.textChanged.connect(self._notes_edited)
         ml.addWidget(hint)
         ml.addWidget(self.notes, 1)
-        left.addWidget(mine, 2)
-        lw = QWidget()
-        lw.setLayout(left)
-        left.setContentsMargins(0, 0, 0, 0)
-        root.addWidget(lw, 5)
+        self._words = mine
 
-        # middle: multiples
-        mid = QVBoxLayout()
-        mid.setContentsMargins(0, 0, 0, 0)
-        mc, mcl = card("MULTIPLES")
+        # multiples
+        mc, mcl = card()
         self.cap = QLabel("")
         self.cap.setStyleSheet(f"color: {theme.MUTED}; background: transparent;")
         self.cap.setWordWrap(True)
@@ -134,21 +141,42 @@ class OverviewPage(QWidget):
         self.mult_note.setStyleSheet(f"color: {theme.FAINT}; background: transparent;")
         mcl.addWidget(self.mult_note)
         mcl.addStretch()
-        mid.addWidget(mc)
-        mw = QWidget()
-        mw.setLayout(mid)
-        root.addWidget(mw, 4)
+        mc.setMinimumWidth(330)
+        p_mult = self.add_panel("multiples", "MULTIPLES", mc, right_of=p_what)
 
-        # right: risk & return
-        right = QVBoxLayout()
-        right.setContentsMargins(0, 0, 0, 0)
-        rc, rcl = card("RISK & RETURN  ·  5Y MONTHLY")
+        # performance chart + risk
+        pc, pcl = card()
+        bar = QHBoxLayout()
+        bar.setSpacing(2)
+        self.period_buttons = QButtonGroup(self)
+        self.period_buttons.setExclusive(True)
+        for name in market.PERIODS:
+            b = QPushButton(name)
+            b.setCheckable(True)
+            b.setMinimumWidth(38)
+            b.setStyleSheet(f"QPushButton {{ padding: 3px 4px; }} QPushButton:checked {{ color: {theme.BG}; "
+                            f"background: {theme.ACCENT}; border-color: {theme.ACCENT}; }}")
+            b.setChecked(name == self.period)
+            b.clicked.connect(lambda _=False, n=name: self._set_period(n))
+            self.period_buttons.addButton(b)
+            bar.addWidget(b)
+        bar.addStretch()
+        self.freq_box = QComboBox()
+        self.freq_box.addItem("Auto", "auto")
+        for k, (label, _) in market.FREQS.items():
+            self.freq_box.addItem(label, k)
+        self.freq_box.currentIndexChanged.connect(self._set_freq)
+        bar.addWidget(self.freq_box)
+        pcl.addLayout(bar)
+        self.chart = GrowthChart()
+        pcl.addWidget(self.chart, 1)
+        p_chart = self.add_panel("performance", "PERFORMANCE  ·  GROWTH OF $1", pc, right_of=p_mult)
+
+        rc, rcl = card()
         self.risk = QTableWidget(0, 2)
         self.risk.setHorizontalHeaderLabels(["Stock", "S&P 500"])
         self._table(self.risk)
         rcl.addWidget(self.risk)
-        self.chart = GrowthChart()
-        rcl.addWidget(self.chart, 1)
         self.risk_note = QLabel("")
         self.risk_note.setWordWrap(True)
         self.risk_note.setStyleSheet(f"color: {theme.FAINT}; background: transparent;")
@@ -156,14 +184,15 @@ class OverviewPage(QWidget):
         b = QPushButton("Refresh market data")
         b.clicked.connect(self.refresh_market.emit)
         rcl.addWidget(b)
-        right.addWidget(rc)
-        rw = QWidget()
-        rw.setLayout(right)
-        root.addWidget(rw, 4)
+        rcl.addStretch()
+        self.add_panel("words", "IN YOUR WORDS", self._words, below=p_what)
+        self.add_panel("risk", "RISK & RETURN", rc, below=p_chart)
+        self.resizeDocks([p_what, p_mult, p_chart], [480, 360, 560], Qt.Horizontal)
 
         self.st = None
         self.md: market.MarketData | None = None
         self._loading = False
+        self.finish_layout()
 
     def _table(self, t: QTableWidget):
         t.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -203,19 +232,37 @@ class OverviewPage(QWidget):
 
     def set_market(self, md: market.MarketData | None):
         self.md = md
-        if md is None:
-            self.summary.setPlainText("Couldn't reach Yahoo Finance. Multiples below use SEC data only; "
-                                      "no price means no market multiples yet.")
-        else:
-            self.summary.setPlainText(md.summary or "No description available.")
+        if md is not None:
             bits = [x for x in (md.sector, md.industry) if x]
             if md.employees:
                 bits.append(f"{md.employees:,} employees")
             if md.website:
                 bits.append(market.domain_of(md.website))
             self.tags.setText("  ·  ".join(bits))
-            self.src.setText(f"Yahoo Finance, fetched {md.fetched_at[:16].replace('T', ' ')} UTC")
+        self._show_summary()
         self.render()
+
+    def _show_summary(self):
+        md = self.md
+        if md is None:
+            self.summary.setPlainText("Couldn't reach Yahoo Finance. Multiples use SEC data only; "
+                                      "no price means no market multiples yet.")
+            return
+        full = self.more.isChecked() or not md.short_summary
+        self.summary.setPlainText((md.summary if full else md.short_summary) or "No description available.")
+        src = "Yahoo Finance" if full else md.short_source
+        self.src.setText(f"{src}  ·  fetched {md.fetched_at[:16].replace('T', ' ')} UTC")
+        self.more.setVisible(bool(md.short_summary))
+
+    def _set_period(self, name: str):
+        self.period = name
+        for b in self.period_buttons.buttons():
+            b.setChecked(b.text() == name)
+        self.render_performance()
+
+    def _set_freq(self, _i):
+        self.freq = self.freq_box.currentData()
+        self.render_performance()
 
     def render(self):
         if self.st is None:
@@ -240,21 +287,34 @@ class OverviewPage(QWidget):
         elif md:
             note += " NTM: no consensus estimates available."
         self.mult_note.setText(note + " n/m = negative denominator.")
+        self.render_performance()
 
-        s = market.risk_stats(md.monthly, md.bench_monthly) if md else {}
-        bm = market.risk_stats(md.bench_monthly, md.bench_monthly) if md else {}
-        lab = ["Beta", "Avg annual total return", "Volatility (annualized)", "Downside deviation (0% MAR)",
-               "Max drawdown", "Correlation to S&P 500"]
-        keys = ["beta", "cagr", "vol", "downside_dev", "max_drawdown", "correlation"]
+    def render_performance(self):
+        md = self.md
+        freq = market.auto_freq(self.period) if self.freq == "auto" else self.freq
+        per_year = market.FREQS[freq][1]
+        s = bm = {}
+        if md and md.daily:
+            last = date.fromisoformat(max(md.daily))
+            start = market.period_start(self.period, last)
+            sr = market.returns(md.daily, freq, start)
+            br = market.returns(md.bench_daily, freq, start)
+            s = market.risk_stats(sr, br, per_year)
+            bm = market.risk_stats(br, br, per_year)
+        annual = s.get("cagr") is not None
+        lab = ["Beta", "Avg annual total return" if annual else "Total return", "Volatility (annualized)",
+               "Downside deviation (0% MAR)", "Max drawdown", "Correlation to S&P 500"]
+        keys = ["beta", "cagr" if annual else "total", "vol", "downside_dev", "max_drawdown", "correlation"]
         fmt = lambda d, k: (f"{d[k]:.2f}" if k in ("beta", "correlation") else pct(d[k])) if d.get(k) is not None else ""
         self._fill(self.risk, lab, [[fmt(s, k), fmt(bm, k)] for k in keys])
         self.chart.set_lines([(md.ticker if md else "Stock", s.get("path", []), theme.ACCENT),
-                              (market.BENCHMARK_LABEL, bm.get("path", []), theme.MUTED)])
-        if s.get("months"):
-            self.risk_note.setText(f"{s['months']} monthly total returns (dividends reinvested), "
-                                   f"{s.get('start', '')[:7]} to {s.get('end', '')[:7]}. Chart: growth of $1.")
+                              (market.BENCHMARK_LABEL, bm.get("path", []), theme.MUTED)],
+                             (s.get("start", ""), s.get("end", "")))
+        if s.get("path"):
+            self.risk_note.setText(f"{self.period}, {s['n']} {market.FREQS[freq][0].lower()} total returns "
+                                   f"(dividends reinvested), {s['start']} to {s['end']}.")
         else:
-            self.risk_note.setText("No price history yet.")
+            self.risk_note.setText("Not enough price history for this period." if md else "No price history yet.")
 
     def _notes_edited(self):
         if not self._loading:

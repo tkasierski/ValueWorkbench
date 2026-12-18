@@ -21,14 +21,38 @@ def test_risk_stats_known_series():
     bench = {m: (0.02 if i % 2 else -0.01) for i, m in enumerate(months)}
     stock = {m: 2 * r for m, r in bench.items()}           # beta exactly 2
     s = market.risk_stats(stock, bench)
-    assert s["months"] == 60
+    assert s["n"] == 60
     assert s["beta"] == pytest.approx(2.0)
     assert s["correlation"] == pytest.approx(1.0)
     g = (1.04 * 0.98) ** 30
     assert s["cagr"] == pytest.approx(g ** (12 / 60) - 1)
     assert s["downside_dev"] == pytest.approx(math.sqrt(30 * 0.02 ** 2 / 60) * math.sqrt(12))
     assert s["max_drawdown"] == pytest.approx(-0.02)
-    assert market.risk_stats({}, {}) == {"months": 0}
+    assert market.risk_stats({}, {}) == {"n": 0}
+    short = market.risk_stats(dict(list(stock.items())[:11]), bench)
+    assert short["cagr"] is None and short["total"] is not None   # under a year: not annualized
+
+
+def test_returns_and_periods():
+    closes = {f"2026-{m:02d}-{d:02d}": 100 + m + d / 100 for m in range(1, 13) for d in range(1, 29)}
+    assert market.period_start("YTD", date(2026, 12, 18)) == date(2025, 12, 31)
+    assert market.period_start("3M", date(2026, 12, 18)) == date(2026, 9, 18)
+    assert market.period_start("10Y", date(2026, 12, 18)) == date(2016, 12, 18)
+    m = market.returns(closes, "M", None)
+    assert len(m) == 11
+    first = list(m.values())[0]
+    assert first == pytest.approx((102.28 / 101.28) - 1)
+    d = market.returns(closes, "D", date(2026, 12, 20))
+    assert min(d) > "2026-12-20" and len(d) == 8
+    assert market.auto_freq("1M") == "D" and market.auto_freq("1Y") == "W" and market.auto_freq("10Y") == "M"
+
+
+def test_short_description():
+    text = ("Rollins, Inc., through its subsidiaries, provides pest control services in the U.S. and abroad. "
+            "It serves homes and businesses. The company was founded in 1948 and is based in Atlanta, Georgia.")
+    assert market.sentences(text)[0].endswith("abroad.")
+    assert market.shorten(text) == ("Rollins, Inc., through its subsidiaries, provides pest control services in the "
+                                    "U.S. and abroad. It serves homes and businesses.")
 
 
 def test_domain():
@@ -82,7 +106,7 @@ def test_negative_denominator_is_nm():
 def test_market_cache_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setenv("VALUEWORKBENCH_HOME", str(tmp_path))
     md = market.MarketData(ticker="X", fetched_at="2026-12-18T00:00+00:00", price=1.0,
-                           current_fy=market.Estimate(1, 2, 3))
+                           current_fy=market.Estimate(1, 2, 3), daily={"2026-01-02": 1.0})
     (market._cache_dir() / "X.json").write_text(__import__("json").dumps(md.to_dict()))
     back = market.cached("X")
     assert back.price == 1.0 and back.current_fy.eps == 2

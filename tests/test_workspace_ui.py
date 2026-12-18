@@ -66,6 +66,19 @@ def test_window_populates(env, monkeypatch):
     win.t_buy.setValue(10.0)
     win._save_targets()
     assert store.load_assumptions("0000084839", "targets")["buy_target"] == 10.0
+    # panels: hide one, close, reopen: layout is remembered; reset brings it back
+    from valueworkbench.ui.panels import layout_settings
+    risk = [d for d in win.overview.panels if d.objectName() == "overview.risk"][0]
+    win.show()
+    risk.hide()
+    win.close()
+    assert layout_settings().value("overview") is not None
+    win2 = MainWindow()
+    win2.show()
+    assert not [d for d in win2.overview.panels if d.objectName() == "overview.risk"][0].isVisible()
+    win2.reset_layout()
+    assert [d for d in win2.overview.panels if d.objectName() == "overview.risk"][0].isVisible()
+    win2.close()
     win.detail_view()
     if os.environ.get("VWB_SCREENSHOT"):
         win.resize(1500, 900)

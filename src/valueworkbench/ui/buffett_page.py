@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from ..analysis.buffett import MAINT_METHODS, BuffettAssumptions, BuffettResult, compute
 from . import theme
+from .panels import PanelPage
 
 EDITABLE = {"Nonrecurring gains (losses)": "nonrecurring", "Additional WC requirements": "extra_wc",
             "Growth capex": "growth_capex_override"}
@@ -35,15 +36,16 @@ def usd(v):
     return "" if v is None else f"${v:,.2f}"
 
 
-def card(title: str) -> tuple[QFrame, QVBoxLayout]:
+def card(title: str | None = None) -> tuple[QFrame, QVBoxLayout]:
     f = QFrame()
     f.setObjectName("Card")
     f.setStyleSheet(f"#Card {{ background: {theme.PANEL}; border: 1px solid {theme.BORDER}; border-radius: 10px; }}")
     lay = QVBoxLayout(f)
     lay.setContentsMargins(14, 12, 14, 12)
-    t = QLabel(title)
-    t.setStyleSheet(f"color: {theme.AMBER}; font-weight: 700; letter-spacing: 1px; background: transparent;")
-    lay.addWidget(t)
+    if title:
+        t = QLabel(title)
+        t.setStyleSheet(f"color: {theme.AMBER}; font-weight: 700; letter-spacing: 1px; background: transparent;")
+        lay.addWidget(t)
     return f, lay
 
 
@@ -69,7 +71,8 @@ class Stat(QWidget):
         self.v.setStyleSheet(f"background: transparent; color: {color or theme.TEXT};")
 
 
-class BuffettPage(QWidget):
+class BuffettPage(PanelPage):
+    page_key = "buffett"
     changed = Signal(dict)          # assumptions to save
     fetch_price = Signal()
 
@@ -81,13 +84,10 @@ class BuffettPage(QWidget):
         self._loading = False
         self.mono = theme.mono_font(10)
 
-        root = QHBoxLayout(self)
-        root.setContentsMargins(14, 6, 6, 10)
-        root.setSpacing(10)
-
         # ----- left: assumptions -----
-        left, ll = card("ASSUMPTIONS")
-        left.setFixedWidth(330)
+        left, ll = card()
+        left.setMinimumWidth(300)
+        left.setMaximumWidth(380)
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignLeft)
 
@@ -148,28 +148,30 @@ class BuffettPage(QWidget):
         hint.setStyleSheet(f"color: {theme.FAINT}; background: transparent; margin-top: 10px;")
         ll.addWidget(hint)
         ll.addStretch()
-        root.addWidget(left)
+        p_left = self.add_panel("assumptions", "ASSUMPTIONS", left, Qt.LeftDockWidgetArea)
 
         # ----- middle: owner earnings grid -----
-        mid, ml = card("OWNER EARNINGS  ·  $mm")
+        mid, ml = card()
         self.grid = QTableWidget()
         self.grid.verticalHeader().setDefaultSectionSize(24)
         self.grid.setShowGrid(False)
         self.grid.setAlternatingRowColors(True)
         self.grid.itemChanged.connect(self._cell_edited)
+        self.grid.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        # keep the latest periods (LTM) in view whenever the grid is resized
+        self.grid.horizontalScrollBar().rangeChanged.connect(
+            lambda _lo, hi: self.grid.horizontalScrollBar().setValue(hi))
         ml.addWidget(self.grid)
         self.notes = QLabel("")
         self.notes.setWordWrap(True)
         self.notes.setStyleSheet(f"color: {theme.AMBER}; background: transparent;")
         ml.addWidget(self.notes)
-        root.addWidget(mid, 1)
+        p_mid = self.add_panel("owner_earnings", "OWNER EARNINGS  ·  $mm", mid, right_of=p_left)
 
         # ----- right: valuation -----
-        right = QWidget()
-        right.setFixedWidth(400)
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(0, 0, 0, 0)
-        val, vl = card("VALUATION  ·  IN-PLACE, NORMALIZED")
+        val, vl = card()
+        val.setMinimumWidth(380)
+        val.setMaximumWidth(460)
         g = QGridLayout()
         self.s_iv, self.s_px, self.s_mos = Stat("Intrinsic value / share"), Stat("Price"), Stat("Margin of safety")
         self.s_buy, self.s_pvgo, self.s_ret = Stat("Buy price"), Stat("PVGO % of price"), Stat("OE yield + g")
@@ -180,25 +182,28 @@ class BuffettPage(QWidget):
         self.s_oe.setStyleSheet(f"color: {theme.MUTED}; background: transparent;")
         self.s_oe.setWordWrap(True)
         vl.addWidget(self.s_oe)
-        rl.addWidget(val)
+        vl.addStretch()
+        p_val = self.add_panel("valuation", "VALUATION  ·  IN-PLACE, NORMALIZED", val, right_of=p_mid)
 
-        down, dl = card("DOWNSIDE")
+        down, dl = card()
         self.down = QTableWidget(3, 3)
         self.down.setHorizontalHeaderLabels(["Case", "Value", "vs price"])
         self._table_style(self.down)
         self.down.verticalHeader().setVisible(False)
         self.down.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         dl.addWidget(self.down)
-        rl.addWidget(down)
+        dl.addStretch()
+        p_down = self.add_panel("downside", "DOWNSIDE", down, below=p_val)
 
-        sens, sl = card("VALUE / SHARE  ·  RATE × GROWTH")
+        sens, sl = card()
         self.sens = QTableWidget(5, 5)
         self._table_style(self.sens)
         self.sens.horizontalHeader().setMinimumHeight(28)
         sl.addWidget(self.sens)
-        rl.addWidget(sens)
-        rl.addStretch()
-        root.addWidget(right)
+        sl.addStretch()
+        self.add_panel("sensitivity", "VALUE / SHARE  ·  RATE × GROWTH", sens, below=p_down)
+        self.resizeDocks([p_left, p_mid, p_val], [320, 700, 400], Qt.Horizontal)
+        self.finish_layout()
 
     def _table_style(self, t: QTableWidget):
         t.setEditTriggers(QAbstractItemView.NoEditTriggers)

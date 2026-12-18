@@ -28,6 +28,7 @@ from . import theme
 from .buffett_page import BuffettPage
 from .overview_page import OverviewPage
 from .watchlist import Watchlist, status as target_status
+from .panels import LAYOUT_VERSION, PanelPage, layout_settings
 
 KEY_ROLE = Qt.UserRole
 STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
@@ -108,15 +109,15 @@ class Loader(QObject):
 class MarketLoader(QObject):
     done = Signal(object, object)   # MarketData | None, logo bytes | None
 
-    def __init__(self, ticker: str, refresh: bool):
+    def __init__(self, ticker: str, refresh: bool, cik: str | None = None):
         super().__init__()
-        self.ticker, self.refresh = ticker, refresh
+        self.ticker, self.refresh, self.cik = ticker, refresh, cik
 
     def run(self):
         from .. import market
         md = logo = None
         try:
-            md = market.load(self.ticker, refresh=self.refresh)
+            md = market.load(self.ticker, refresh=self.refresh, cik=self.cik)
             logo = market.logo(md.website) if md else None
         except Exception:
             pass
@@ -172,6 +173,10 @@ class MainWindow(QMainWindow):
         tl.setContentsMargins(14, 0, 14, 0)
         tl.addWidget(self.tabs)
         tl.addStretch()
+        self.panels_btn = QPushButton("Panels ▾")
+        self.panels_btn.setToolTip("Show or hide panels, or reset this page's layout")
+        self.panels_btn.clicked.connect(self._panels_menu)
+        tl.addWidget(self.panels_btn)
         self.fin_buttons = []
         for text, slot in [("Summary", self.summary_view), ("Detail", self.detail_view),
                            ("Empty lines", self.toggle_empty)]:
@@ -226,6 +231,10 @@ class MainWindow(QMainWindow):
         checks.raise_()
         self.resizeDocks([checks, self.findChild(QDockWidget, "NamesDock")], [380, 250], Qt.Horizontal)
 
+        saved = layout_settings().value("main")
+        self._default_main = self.saveState(LAYOUT_VERSION)
+        if saved:
+            self.restoreState(saved, LAYOUT_VERSION)
         self.statusBar().showMessage("Ctrl+K: ticker or CIK   |   Right-click a number to override it   |   Values in $mm except per share")
         QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: (self.command.setFocus(), self.command.selectAll()))
         if not self.settings.sec_user_agent:
@@ -334,7 +343,45 @@ class MainWindow(QMainWindow):
         self.t_status.setText("\n".join(bits) if bits else ("Set your targets" if price else ""))
         self.t_status.setStyleSheet(f"color: {theme.ACCENT if s['at_buy'] else theme.MUTED};")
 
+    def _panels_menu(self):
+        m = QMenu(self)
+        m.addSection("Side panels")
+        for d in self.findChildren(QDockWidget):
+            if d.parent() is self:
+                a = d.toggleViewAction()
+                a.setText(d.windowTitle().title())
+                m.addAction(a)
+        page = self.pages.currentWidget()
+        if isinstance(page, PanelPage):
+            m.addSection("This page")
+            for d in page.panels:
+                a = d.toggleViewAction()
+                a.setText(d.windowTitle().title())
+                m.addAction(a)
+        m.addSeparator()
+        m.addAction("Reset layout", self.reset_layout)
+        m.exec(self.panels_btn.mapToGlobal(self.panels_btn.rect().bottomLeft()))
+
+    def reset_layout(self):
+        for d in self.findChildren(QDockWidget):
+            if d.parent() is self:
+                d.setFloating(False)
+                d.show()
+        self.restoreState(self._default_main, LAYOUT_VERSION)
+        layout_settings().remove("main")
+        page = self.pages.currentWidget()
+        if isinstance(page, PanelPage):
+            page.reset_layout()
+
+    def save_layouts(self):
+        layout_settings().setValue("main", self.saveState(LAYOUT_VERSION))
+        for i in range(self.pages.count()):
+            page = self.pages.widget(i)
+            if isinstance(page, PanelPage):
+                page.save_layout()
+
     def closeEvent(self, event):
+        self.save_layouts()
         for name in ("_thread", "_mthread", "_pthread"):
             t = getattr(self, name, None)
             if t is not None and t.isRunning():
@@ -494,7 +541,7 @@ class MainWindow(QMainWindow):
             return
         self.statusBar().showMessage("Fetching market data…")
         self._mthread = QThread(self)
-        self._mloader = MarketLoader(self.data.ticker, refresh)
+        self._mloader = MarketLoader(self.data.ticker, refresh, self.data.cik)
         self._mloader.moveToThread(self._mthread)
         self._mthread.started.connect(self._mloader.run)
         self._mloader.done.connect(self.on_market)
