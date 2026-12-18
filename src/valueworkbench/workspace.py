@@ -27,6 +27,7 @@ class CompanyData:
     filed: pd.DataFrame | None = None       # mapped face-statement rows
     unmapped: pd.DataFrame | None = None    # filed rows we couldn't place (latest filings)
     checks: list[Check] | None = None
+    segments: pd.DataFrame | None = None    # segment / product / geography facts from 10-Ks
 
 
 def apply_overrides(statements: StatementSet, overrides: dict) -> None:
@@ -76,11 +77,16 @@ def load_company(ticker_or_cik: str, settings: Settings, store: Store, refresh: 
     store.save_facts(cik, facts, raw.fetched_at, raw.url, raw.sha256)
     if filings_fetcher is not False and settings.read_filings:
         if filings_fetcher is None:
-            from .edgar.filings import fetch_filing_rows as filings_fetcher
-        new_rows = filings_fetcher(cik, settings.sec_user_agent, settings.history_years,
-                                   store.known_accns(cik), progress)
+            from .edgar.filings import fetch_filing_data
+            new_rows, seg_rows = fetch_filing_data(cik, settings.sec_user_agent, settings.history_years,
+                                                   store.known_accns(cik), store.segment_accns(cik), progress)
+            store.save_segment_rows(cik, seg_rows)
+        else:
+            new_rows = filings_fetcher(cik, settings.sec_user_agent, settings.history_years,
+                                       store.known_accns(cik), progress)
         store.save_filing_rows(cik, new_rows)
     data = CompanyData(cik, ticker, name, raw.fetched_at, raw.from_cache, facts, None,
                        factmod.tag_labels(raw.payload))
     rebuild(data, settings, store)
+    data.segments = store.segment_rows(cik)
     return data

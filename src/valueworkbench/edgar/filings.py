@@ -86,11 +86,23 @@ def statement_frame(statement) -> pd.DataFrame:
 def fetch_filing_rows(cik: str, identity: str, years: int = 10, known_accns: set[str] | None = None,
                       progress=None) -> pd.DataFrame:
     """Download and parse the last `years` 10-Ks and the latest 10-Q, skipping filings already stored."""
+    return fetch_filing_data(cik, identity, years, known_accns, None, progress)[0]
+
+
+def fetch_filing_data(cik: str, identity: str, years: int = 10, known_accns: set[str] | None = None,
+                      segment_known: set[str] | None = None, progress=None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Statement rows (10-Ks + latest 10-Q) and segment rows (10-Ks), reading each filing once.
+
+    segment_known=None skips segments. A filing is read when either part still needs it.
+    """
     from edgar import Company, set_identity  # imported lazily: heavy import
+
+    from .segments import SEG_COLUMNS, rows_from_facts
 
     set_identity(identity)
     company = Company(int(cik))
     known = known_accns or set()
+    seg_frames = []
     wanted = list(company.get_filings(form="10-K").latest(years) or [])
     latest_q = company.get_filings(form="10-Q").latest(1)
     if latest_q is not None:
@@ -98,7 +110,9 @@ def fetch_filing_rows(cik: str, identity: str, years: int = 10, known_accns: set
     frames = []
     for i, filing in enumerate(wanted):
         accn = filing.accession_no
-        if accn in known:
+        need_rows = accn not in known
+        need_seg = segment_known is not None and filing.form == "10-K" and accn not in segment_known
+        if not need_rows and not need_seg:
             continue
         if progress:
             progress(f"Reading {filing.form} filed {filing.filing_date} ({i + 1}/{len(wanted)})")
@@ -106,10 +120,23 @@ def fetch_filing_rows(cik: str, identity: str, years: int = 10, known_accns: set
             xbrl = filing.xbrl()
         except Exception:
             xbrl = None
+        marker_seg = pd.DataFrame([(accn, filing.form, str(filing.filing_date), "", "", "", "", None, "", "",
+                                    float("nan"), 0)], columns=SEG_COLUMNS)
         if xbrl is None:
             # Pre-XBRL or unparseable filing: record an empty marker so we don't retry forever.
-            frames.append(pd.DataFrame([(accn, filing.form, str(filing.filing_date), "", "", "", None, None, "", "", float("nan"))],
-                                       columns=ROW_COLUMNS))
+            if need_rows:
+                frames.append(pd.DataFrame([(accn, filing.form, str(filing.filing_date), "", "", "", None, None, "",
+                                             "", float("nan"))], columns=ROW_COLUMNS))
+            if need_seg:
+                seg_frames.append(marker_seg)
+            continue
+        if need_seg:
+            try:
+                seg = rows_from_facts(xbrl.facts.to_dataframe(), accn, filing.form, str(filing.filing_date))
+            except Exception:
+                seg = pd.DataFrame(columns=SEG_COLUMNS)
+            seg_frames.append(seg if not seg.empty else marker_seg)
+        if not need_rows:
             continue
         for code, method in STATEMENT_METHODS.items():
             try:
@@ -117,6 +144,6 @@ def fetch_filing_rows(cik: str, identity: str, years: int = 10, known_accns: set
             except Exception:
                 continue
             frames.append(rows_from_statement_frame(df, accn, filing.form, str(filing.filing_date), code))
-    if not frames:
-        return pd.DataFrame(columns=ROW_COLUMNS)
-    return pd.concat(frames, ignore_index=True)
+    rows = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=ROW_COLUMNS)
+    segs = pd.concat(seg_frames, ignore_index=True) if seg_frames else pd.DataFrame(columns=SEG_COLUMNS)
+    return rows, segs

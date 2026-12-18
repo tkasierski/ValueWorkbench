@@ -27,6 +27,7 @@ from ..workspace import CompanyData, load_company, rebuild
 from . import theme
 from .buffett_page import BuffettPage
 from .overview_page import OverviewPage
+from .segments_page import SegmentsPage
 from .watchlist import Watchlist, status as target_status
 from .panels import LAYOUT_VERSION, PanelPage, layout_settings
 
@@ -34,7 +35,7 @@ KEY_ROLE = Qt.UserRole
 STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
 # Tabs follow the order of the analysis: orient, judge the business, find what matters,
 # then value it, then write down the decision. Financials and Theoretical Loss are reference.
-FUNCTIONS = [("OVERVIEW", True), ("MOAT", False), ("WHERE TO CARE", False), ("CRITICAL FACTORS", False),
+FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", False), ("WHERE TO CARE", False), ("CRITICAL FACTORS", False),
              ("BUFFETT STYLE", True), ("MODEL", False), ("JOURNAL", False),
              ("FINANCIALS", True), ("THEORETICAL LOSS", False)]
 
@@ -204,7 +205,9 @@ class MainWindow(QMainWindow):
         self.buffett = BuffettPage()
         self.buffett.changed.connect(self._save_buffett)
         self.buffett.fetch_price.connect(self._fetch_price)
-        built = {"OVERVIEW": self.overview, "BUFFETT STYLE": self.buffett, "FINANCIALS": body}
+        self.segments = SegmentsPage()
+        built = {"OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
+                 "FINANCIALS": body}
         for name, _ in FUNCTIONS:
             page = built.get(name)
             if page is None:
@@ -580,6 +583,7 @@ class MainWindow(QMainWindow):
         self.populate_filed()
         self.buffett.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "buffett"))
         self.overview.set_buffett(self.buffett.result)
+        self.segments.set_data(self.data.segments, self.data.statements)
 
     def _switch_page(self, index: int):
         if index < self.pages.count():

@@ -52,6 +52,13 @@ CREATE TABLE IF NOT EXISTS filing_rows (
     saved_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS filing_rows_by_cik ON filing_rows (cik, accn);
+CREATE TABLE IF NOT EXISTS segment_facts (
+    cik TEXT NOT NULL,
+    accn TEXT, form TEXT, filed TEXT, axis TEXT, member TEXT, member_label TEXT, concept TEXT,
+    start TEXT, "end" TEXT, ptype TEXT, value REAL, decimals REAL,
+    saved_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS segment_facts_by_cik ON segment_facts (cik, axis);
 CREATE TABLE IF NOT EXISTS tag_map (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     cik TEXT NOT NULL,
@@ -165,6 +172,27 @@ class Store:
             "SELECT accn, form, filed, statement, concept, label, standard_concept, parent_concept, \"end\", ptype, value "
             "FROM filing_rows WHERE cik=? AND statement <> '' AND value IS NOT NULL", self.db, params=(cik,))
         return df[ROW_COLUMNS] if not df.empty else pd.DataFrame(columns=ROW_COLUMNS)
+
+    # ----- segments -----
+    def segment_accns(self, cik: str) -> set[str]:
+        return {r[0] for r in self.db.execute("SELECT DISTINCT accn FROM segment_facts WHERE cik=?", (cik,))}
+
+    def save_segment_rows(self, cik: str, rows: pd.DataFrame):
+        if rows is None or rows.empty:
+            return
+        now = _now()
+        recs = [(cik, r.accn, r.form, r.filed, r.axis, r.member, r.member_label, r.concept, r.start, r.end,
+                 r.ptype, None if pd.isna(r.value) else float(r.value), float(r.decimals), now)
+                for r in rows.itertuples(index=False)]
+        self.db.executemany("INSERT INTO segment_facts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", recs)
+        self.db.commit()
+
+    def segment_rows(self, cik: str) -> pd.DataFrame:
+        from .edgar.segments import SEG_COLUMNS
+        df = pd.read_sql_query(
+            "SELECT accn, form, filed, axis, member, member_label, concept, start, \"end\", ptype, value, decimals "
+            "FROM segment_facts WHERE cik=? AND axis <> '' AND value IS NOT NULL", self.db, params=(cik,))
+        return df[SEG_COLUMNS] if not df.empty else pd.DataFrame(columns=SEG_COLUMNS)
 
     # ----- your per-company tag mappings -----
     def set_tag_map(self, cik: str, concept: str, line_key: str | None, note: str = ""):
