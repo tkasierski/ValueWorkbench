@@ -38,6 +38,8 @@ from .management_page import ManagementPage
 from .documents_page import DocumentsPage
 from .factors_page import FactorsPage
 from .news_page import NewsPage
+from .reverse_dcf_page import ReverseDcfPage
+from ..analysis.reverse_dcf import RdcfInputs
 from .watchlist import Watchlist, status as target_status
 from .panels import LAYOUT_VERSION, PanelPage, layout_settings
 
@@ -46,7 +48,7 @@ STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
 # Tabs follow the order of the analysis: orient, judge the business, find what matters,
 # then value it, then write down the decision. Financials and Theoretical Loss are reference.
 FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", True), ("MANAGEMENT", True), ("WHERE TO CARE", True), ("CRITICAL FACTORS", True),
-             ("BUFFETT STYLE", True), ("MODEL", True), ("RATIOS", True), ("COMPS", True), ("SUMMARY", True), ("DOCUMENTS", True), ("NEWS", True),
+             ("BUFFETT STYLE", True), ("MODEL", True), ("REVERSE DCF", True), ("RATIOS", True), ("COMPS", True), ("SUMMARY", True), ("DOCUMENTS", True), ("NEWS", True),
              ("JOURNAL", False),
              ("FINANCIALS", True), ("THEORETICAL LOSS", False)]
 
@@ -248,7 +250,10 @@ class MainWindow(QMainWindow):
         self.news = NewsPage(self.store, NewsClient())
         self.news.changed.connect(lambda body: self._save_analysis("news", body))
         self.news.journal.connect(lambda text: self.store.add_note(self.data.cik, "journal", text) if self.data else None)
-        built = {"NEWS": self.news, "DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
+        self.rdcf = ReverseDcfPage()
+        self.rdcf.changed.connect(lambda body: self._save_analysis("reverse_dcf", body))
+        self._md = None
+        built = {"REVERSE DCF": self.rdcf, "NEWS": self.news, "DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
                  "MODEL": self.model, "MOAT": self.moat, "RATIOS": self.ratios, "COMPS": self.comps,
                  "SUMMARY": self.summary, "FINANCIALS": body}
         for name, _ in FUNCTIONS:
@@ -610,6 +615,8 @@ class MainWindow(QMainWindow):
             self.buffett.set_price(Quote(md.price, md.fetched_at, "Yahoo Finance"))
         from .. import market as _m
         self.model.set_market(md.price if md else None, _m.five_year_beta(md))
+        self._md = md
+        self.rdcf.set_model(self.model.result, md)
         self._refresh_moat()
         self.summary.set_market(md)
         self.mgmt.set_market(md)
@@ -629,6 +636,7 @@ class MainWindow(QMainWindow):
                 self._refresh_versions(analysis)
                 self._refresh_moat()
             if analysis == "model":
+                self.rdcf.set_model(self.model.result, self._md)
                 self.wtc.set_ke(self._ke())
                 self._refresh_factor_sizing()
             if analysis == "factors":
@@ -751,6 +759,9 @@ class MainWindow(QMainWindow):
         self.segments.set_data(self.data.segments, self.data.statements)
         self.model.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "model"))
         self.model.set_versions(self.store.versions(self.data.cik, "model"))
+        self._md = None
+        self.rdcf.inputs = RdcfInputs.from_body(self.store.load_assumptions(self.data.cik, "reverse_dcf"))
+        self.rdcf.set_model(self.model.result, None)
         self._refresh_moat()
         self.summary.set_data(self.data.statements, self.data.profile)
         self.moat.set_card(self.store.load_assumptions(self.data.cik, "moat"), self._moat_others())

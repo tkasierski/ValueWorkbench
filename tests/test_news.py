@@ -70,3 +70,28 @@ def test_size_rules():
     assert N.parse_yahoo([{"content": {"title": "T", "pubDate": "2026-12-01T10:00:00Z",
                                        "canonicalUrl": {"url": "u"}, "provider": {"displayName": "Motley"}}}])[0] == \
         {"title": "T", "url": "u", "summary": "", "date": "2026-12-01", "sources": ["Motley"]}
+
+
+def test_reverse_dcf_solves_back_to_price():
+    from types import SimpleNamespace as NS
+    from valueworkbench.analysis import reverse_dcf as R
+    from valueworkbench.market import Estimate
+    hist = [{"label": "FY2025", "kind": "FY", "revenue": 900.0, "nopat": 120.0},
+            {"label": "LTM", "kind": "LTM", "revenue": 1000.0, "nopat": 140.0, "ic": 500.0, "debt": 100.0,
+             "cash": 50.0, "shares": 10.0}]
+    drivers = [NS(key=k, active=v) for k, v in {"sc_y1_5": 2.0, "growth_y2_5": 0.06, "margin_target": 0.2,
+                                                 "terminal_growth": 0.03, "terminal_roic": 0.3}.items()]
+    res = NS(history=hist, capital={"wacc": 0.08, "kd_after": 0.04, "marginal_tax": 0.21},
+             valuation={"price": 300.0, "value_per_share": 250.0}, drivers=drivers, forecast=[])
+    md = NS(current_fy=Estimate(1050.0, 15.0, 10), next_fy=Estimate(1130.0, 16.5, 9))
+    a = R.anchors(res, md, 0.5)
+    assert abs(a["rev1"] - 1090.0) < 1e-9 and abs(a["nopat1"] - (15.75 * 10 + 4.0)) < 1e-9
+    for t in R.TARGETS:
+        s = R.solve(a, R.RdcfInputs(target=t))
+        if s["status"] == "ok" and t != "H":   # H: path shown at whole years
+            assert abs(s["projection"]["vps"] - 300.0) < 0.05, t
+    h = R.solve(a, R.RdcfInputs(target="H"))
+    assert h["status"] == "ok" and 0 < h["value"] < 60
+    # more price -> longer implied advantage period
+    a2 = dict(a, ev_target=a["ev_target"] * 1.2)
+    assert R.solve(a2, R.RdcfInputs(target="H"))["value"] > h["value"]
