@@ -19,7 +19,7 @@ LINES = [("Revenue", "Revenue"), ("Net income", "NetIncome"), ("Diluted EPS", "D
 
 
 def _fy_labels(st: StatementSet) -> list[str]:
-    return [p.label for p in st.periods if p.kind == "FY"]
+    return st.fy_labels()
 
 
 def _ltm_label(st: StatementSet) -> str | None:

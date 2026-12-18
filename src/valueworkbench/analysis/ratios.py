@@ -46,7 +46,7 @@ def statement_view(st: StatementSet, statement: str, view: str) -> dict:
     if statement == "Balance sheet":
         roots = roots + [d for d in DERIVED if d.key == "TotalDebt"]
     labels = [p.label for p in st.periods]
-    fys = [p.label for p in st.periods if p.kind == "FY"]
+    fys = st.fy_labels()
     base_key = "Assets" if statement == "Balance sheet" else "Revenue"
     rows = []
     for item, depth in _walk(roots):
@@ -73,7 +73,8 @@ def statement_view(st: StatementSet, statement: str, view: str) -> dict:
                             # LTM a year ago isn't stored; compare YTD with prior YTD instead.
                             v, prev = fy["YTD"].shown, fy["YTD_PY"].shown
                 else:
-                    prev = raw[i - 1] if i > 0 and st.periods[i - 1].kind == "FY" else None
+                    prior = st.prior_fy(p.label)
+                    prev = st.value(item.key, prior) if prior else None
                 vals.append(v / prev - 1 if v is not None and prev not in (None, 0) and prev > 0 else None)
         else:
             vals = raw

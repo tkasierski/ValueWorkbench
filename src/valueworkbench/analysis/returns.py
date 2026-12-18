@@ -22,7 +22,10 @@ def _prior_balance(st: StatementSet, key: str, labels: list[str], i: int):
         part = (st.ltm_parts.get(key) or {}).get("BAL_PY")
         if part is not None and part.shown is not None:
             return part.shown
-    return st.value(key, labels[i - 1]) if i > 0 else None
+    if i > 0:
+        return st.value(key, labels[i - 1])
+    prior = st.prior_fy(labels[i])
+    return st.value(key, prior) if prior else None
 
 
 def history(st: StatementSet, model=None, roic_fy: dict | None = None) -> list[dict]:

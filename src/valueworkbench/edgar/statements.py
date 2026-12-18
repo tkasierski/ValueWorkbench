@@ -27,6 +27,7 @@ import pandas as pd
 from .taxonomy import DURATION, INSTANT, LineItem, STATEMENTS, all_items, by_key
 
 ANNUAL_MIN_DAYS, ANNUAL_MAX_DAYS = 340, 380
+LOOKBACK_YEARS = 1   # extra fiscal years loaded but not shown
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,19 @@ class StatementSet:
     ltm_parts: dict[str, dict[str, Cell]]  # line key -> {"FY","YTD","YTD_PY"} or {"BAL","BAL_PY"}
     ltm_end: pd.Timestamp | None
     last_fy_end: pd.Timestamp | None
+    # Older fiscal years loaded in the background but not shown, so the first shown year still
+    # gets averages, growth, beginning-of-year returns and a full 10-year CAGR.
+    lookback: list[Period] = field(default_factory=list)
+
+    def fy_labels(self, include_lookback: bool = True) -> list[str]:
+        fys = [p.label for p in self.periods if p.kind == "FY"]
+        return [p.label for p in self.lookback] + fys if include_lookback else fys
+
+    def prior_fy(self, label: str) -> str | None:
+        """The fiscal year before `label` (may be a hidden lookback year). None for LTM."""
+        fys = self.fy_labels()
+        i = fys.index(label) if label in fys else -1
+        return fys[i - 1] if i > 0 else None
 
     def value(self, key: str, period_label: str) -> float | None:
         cell = self.cells.get((key, period_label))
@@ -220,13 +234,15 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
         fy_ends = set(annual.get(key, {}))
         if fy_ends:
             break
-    fy_ends_sorted = sorted(fy_ends)[-years:]
+    all_ends = sorted(fy_ends)[-(years + LOOKBACK_YEARS):]
+    fy_ends_sorted = all_ends[-years:]
     last_fy_end = fy_ends_sorted[-1] if fy_ends_sorted else None
 
+    lookback = [Period(f"FY{e.year}", "FY", e, e.year) for e in all_ends[:-years] if e not in fy_ends_sorted]
     periods = [Period(f"FY{e.year}", "FY", e, e.year) for e in fy_ends_sorted]
     cells: dict[tuple[str, str], Cell] = {}
     for i in items:
-        for p in periods:
+        for p in lookback + periods:
             hit = annual[i.key].get(p.end)
             cell = Cell(hit[0], [hit[1]]) if hit else Cell(None)
             if (i.key, p.end) in conflicts:
@@ -299,6 +315,20 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
                                                  if src.value is not None else [])
         periods.append(ltm)
 
+    # ----- EBIT fallback -----
+    # Some companies don't print an operating-income subtotal (ROL before 2019). Rebuild it as
+    # pre-tax income + interest expense and say so, rather than leaving every return blank.
+    for p in lookback + periods:
+        e = cells.get(("EBIT", p.label))
+        pre = cells.get(("PretaxIncome", p.label))
+        if e is not None and e.shown is None and pre is not None and pre.shown is not None:
+            intx = cells.get(("InterestExpense", p.label))
+            iv = abs(intx.shown) if intx is not None and intx.shown is not None else 0.0
+            e.value = pre.shown + iv
+            e.derived_from = ["PretaxIncome", "InterestExpense"]
+            e.warnings.append("No operating income line filed; EBIT = pre-tax income + interest expense "
+                              "(includes any other income/expense).")
+
     # ----- Derived lines -----
     keyed = by_key()
     for roots in STATEMENTS.values():
@@ -309,7 +339,7 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
                 terms = list(d.formula)
                 if d.key == "TotalDebt" and include_leases_in_debt:
                     terms += [(1, "OperatingLeasesCurrent"), (1, "OperatingLeasesNoncurrent")]
-                for p in periods:
+                for p in lookback + periods:
                     vals = [(s, k, cells.get((k, p.label), Cell(None)).shown) for s, k in terms]
                     present = [(s, k, v) for s, k, v in vals if v is not None]
                     lacking = [k for k in d.required if cells.get((k, p.label), Cell(None)).shown is None]
@@ -326,7 +356,7 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
                         cell.warnings.append("Treated as zero (not filed): " + ", ".join(missing))
                     cells[(d.key, p.label)] = cell
 
-    return StatementSet(cik, name, periods, cells, ltm_parts, ltm_end, last_fy_end)
+    return StatementSet(cik, name, periods, cells, ltm_parts, ltm_end, last_fy_end, lookback)
 
 
 # Line keys the Excel template's EDGAR tab reads from EDGAR_Raw.

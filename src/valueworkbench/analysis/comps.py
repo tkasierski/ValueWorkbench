@@ -112,7 +112,7 @@ def peer_row(st: StatementSet, price: float | None, beta: float | None = None) -
     r["pfcf"] = mcap / fcf if mcap and fcf and fcf > 0 else None
     div = st.value("Dividends", lab)
     r["div_yield"] = div / mcap if mcap and div is not None else None
-    fys = [p.label for p in st.periods if p.kind == "FY"]
+    fys = st.fy_labels()
     g = lambda k, n: st.value(k, fys[-1 - n]) if len(fys) > n else None
     rev, eps = g("Revenue", 0), g("DilutedEPS", 0)
     r["rev_yoy"] = rev / g("Revenue", 1) - 1 if rev and g("Revenue", 1) and g("Revenue", 1) > 0 else None
@@ -171,7 +171,7 @@ def history(st: StatementSet, md=None, years: int = 10) -> dict:
     out = {}
     for i, lab in enumerate(fys):
         r = dict(rat.get(lab, {}))
-        prev = fys[i - 1] if i > 0 else None
+        prev = st.prior_fy(lab)
         for k, sk in (("rev_yoy", "Revenue"), ("eps_yoy", "DilutedEPS")):
             cur, pv = st.value(sk, lab), st.value(sk, prev) if prev else None
             r[k] = cur / pv - 1 if cur is not None and pv and pv > 0 else None

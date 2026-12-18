@@ -149,7 +149,7 @@ def altman_text(row: dict | None, sic_desc: str = "") -> str:
 
 
 def beneish(st: StatementSet) -> list[dict]:
-    fys = _fy(st)
+    fys = st.fy_labels()
     out = []
     for i in range(1, len(fys)):
         t, p = fys[i], fys[i - 1]

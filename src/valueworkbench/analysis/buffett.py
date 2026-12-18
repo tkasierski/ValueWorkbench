@@ -134,7 +134,8 @@ def compute(st: StatementSet, a: BuffettAssumptions) -> BuffettResult:
     if avg_int is None:
         notes.append("No net PP&E filed, so growth capex can't be estimated from asset intensity.")
 
-    prev_sales = None
+    prior = st.prior_fy(periods[0]) if periods else None
+    prev_sales = _v(st, "Revenue", prior) if prior else None
     for i, p in enumerate(periods):
         sales = _v(st, "Revenue", p)
         # LTM change in sales is measured against the last fiscal year

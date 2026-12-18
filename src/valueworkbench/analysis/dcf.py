@@ -110,7 +110,8 @@ HIST_KEYS = ("Revenue", "EBIT", "PretaxIncome", "IncomeTax", "NetIncome", "DA", 
 def _hist(st: StatementSet) -> list[dict]:
     rows = []
     prev = None
-    for p in st.periods:
+    shown = {p.label for p in st.periods}
+    for p in list(st.lookback) + list(st.periods):
         v = {k: st.value(k, p.label) for k in HIST_KEYS}
         cash = (st.value("Cash", p.label) or 0) + (st.value("STInvestments", p.label) or 0)
         rev, ebit = v["Revenue"], v["EBIT"]
@@ -126,7 +127,8 @@ def _hist(st: StatementSet) -> list[dict]:
         r["reinvest"] = (r["ic"] - prev["ic"]) if prev and prev.get("ic") is not None and r["ic"] is not None else None
         r["fcff"] = (r["nopat"] - r["reinvest"]) if r["nopat"] is not None and r["reinvest"] is not None else None
         r["roic"] = (r["nopat"] / prev["ic"]) if prev and prev.get("ic") and r["nopat"] is not None else None
-        rows.append(r)
+        if p.label in shown:
+            rows.append(r)
         prev = r
     return rows
 
