@@ -56,7 +56,7 @@ class Watchlist(QWidget):
         self.table.verticalHeader().setDefaultSectionSize(24)
         h = self.table.horizontalHeader()
         h.setSectionResizeMode(QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(0, QHeaderView.Stretch)
+        h.setStretchLastSection(True)
         self.table.cellClicked.connect(self._clicked)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._menu)
