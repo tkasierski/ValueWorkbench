@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from .. import market
 from . import theme
 from .buffett_page import card
-from .panels import PanelPage
+from .panels import PanelPage, layout_settings
 
 
 def mult(v, kind):
@@ -161,6 +161,12 @@ class OverviewPage(PanelPage):
             self.period_buttons.addButton(b)
             bar.addWidget(b)
         bar.addStretch()
+        self.bench_box = QComboBox()
+        self.bench_box.addItem("vs S&P 500", "sp")
+        self.bench_box.addItem("vs Russell 2000", "r2k")
+        self.bench_box.setCurrentIndex(1 if layout_settings().value("benchmark") == "r2k" else 0)
+        self.bench_box.currentIndexChanged.connect(self._set_bench)
+        bar.addWidget(self.bench_box)
         self.freq_box = QComboBox()
         self.freq_box.addItem("Auto", "auto")
         for k, (label, _) in market.FREQS.items():
@@ -260,6 +266,10 @@ class OverviewPage(PanelPage):
             b.setChecked(b.text() == name)
         self.render_performance()
 
+    def _set_bench(self, _i):
+        layout_settings().setValue("benchmark", self.bench_box.currentData())
+        self.render_performance()
+
     def _set_freq(self, _i):
         self.freq = self.freq_box.currentData()
         self.render_performance()
@@ -293,22 +303,26 @@ class OverviewPage(PanelPage):
         md = self.md
         freq = market.auto_freq(self.period) if self.freq == "auto" else self.freq
         per_year = market.FREQS[freq][1]
+        r2k = self.bench_box.currentData() == "r2k"
+        bname = "Russell 2000" if r2k else "S&P 500"
+        blabel = market.SMALL_CAP_LABEL if r2k else market.BENCHMARK_LABEL
         s = bm = {}
         if md and md.daily:
             last = date.fromisoformat(max(md.daily))
             start = market.period_start(self.period, last)
             sr = market.returns(md.daily, freq, start)
-            br = market.returns(md.bench_daily, freq, start)
+            br = market.returns(md.small_daily if r2k else md.bench_daily, freq, start)
             s = market.risk_stats(sr, br, per_year)
             bm = market.risk_stats(br, br, per_year)
         annual = s.get("cagr") is not None
-        lab = ["Beta", "Avg annual total return" if annual else "Total return", "Volatility (annualized)",
-               "Downside deviation (0% MAR)", "Max drawdown", "Correlation to S&P 500"]
+        self.risk.setHorizontalHeaderLabels(["Stock", bname])
+        lab = [f"Beta to {bname}", "Avg annual total return" if annual else "Total return", "Volatility (annualized)",
+               "Downside deviation (0% MAR)", "Max drawdown", f"Correlation to {bname}"]
         keys = ["beta", "cagr" if annual else "total", "vol", "downside_dev", "max_drawdown", "correlation"]
-        fmt = lambda d, k: (f"{d[k]:.2f}" if k in ("beta", "correlation") else pct(d[k])) if d.get(k) is not None else ""
+        fmt = lambda d, k: (f"{d[k]:.2f}" if k.startswith(("beta", "corr")) else pct(d[k])) if d.get(k) is not None else ""
         self._fill(self.risk, lab, [[fmt(s, k), fmt(bm, k)] for k in keys])
         self.chart.set_lines([(md.ticker if md else "Stock", s.get("path", []), theme.ACCENT),
-                              (market.BENCHMARK_LABEL, bm.get("path", []), theme.MUTED)],
+                              (blabel, bm.get("path", []), theme.MUTED)],
                              (s.get("start", ""), s.get("end", "")))
         if s.get("path"):
             self.risk_note.setText(f"{self.period}, {s['n']} {market.FREQS[freq][0].lower()} total returns "

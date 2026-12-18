@@ -28,6 +28,10 @@ def test_risk_stats_known_series():
     assert s["cagr"] == pytest.approx(g ** (12 / 60) - 1)
     assert s["downside_dev"] == pytest.approx(math.sqrt(30 * 0.02 ** 2 / 60) * math.sqrt(12))
     assert s["max_drawdown"] == pytest.approx(-0.02)
+    small = {m: (0.03 if i % 2 else -0.02) for i, m in enumerate(months)}
+    s2 = market.risk_stats(stock, bench, 12, small)
+    assert s2["beta"] == pytest.approx(2.0) and s2["correlation2"] == pytest.approx(1.0)
+    assert s2["beta2"] == pytest.approx(2 * 0.015 / 0.025)
     assert market.risk_stats({}, {}) == {"n": 0}
     short = market.risk_stats(dict(list(stock.items())[:11]), bench)
     assert short["cagr"] is None and short["total"] is not None   # under a year: not annualized

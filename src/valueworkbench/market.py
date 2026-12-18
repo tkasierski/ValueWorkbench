@@ -23,6 +23,8 @@ from .config import data_dir
 
 BENCHMARK = "SPY"          # S&P 500 total return proxy (dividends reinvested)
 BENCHMARK_LABEL = "S&P 500 (SPY)"
+SMALL_CAP = "IWM"          # Russell 2000 total return proxy
+SMALL_CAP_LABEL = "Russell 2000 (IWM)"
 CACHE_HOURS = 24
 
 
@@ -51,6 +53,7 @@ class MarketData:
     current_fy_end: str | None = None           # ISO date the current fiscal year ends
     daily: dict[str, float] = field(default_factory=dict)          # date -> total-return close (10y)
     bench_daily: dict[str, float] = field(default_factory=dict)
+    small_daily: dict[str, float] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -160,7 +163,8 @@ def returns(closes: dict[str, float], freq: str, start: date | None) -> dict[str
     return {i.date().isoformat(): float(x) for i, x in r.items()}
 
 
-def risk_stats(stock: dict[str, float], bench: dict[str, float], per_year: int = 12) -> dict:
+def risk_stats(stock: dict[str, float], bench: dict[str, float], per_year: int = 12,
+               bench2: dict[str, float] | None = None) -> dict:
     """Stats on periodic total returns. Downside deviation uses a 0% threshold.
 
     Annualized: returns compound (CAGR over the elapsed periods), risk scales by sqrt(per_year).
@@ -191,15 +195,16 @@ def risk_stats(stock: dict[str, float], bench: dict[str, float], per_year: int =
         path=path,
         start=s[0][0], end=s[-1][0],
     )
-    pairs = [(x, b[k]) for k, x in s if k in b]
-    if len(pairs) >= 10:
-        xs, ys = zip(*pairs)
-        mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
-        cov = sum((x - mx) * (y - my) for x, y in pairs) / (len(pairs) - 1)
-        vb = sum((y - my) ** 2 for y in ys) / (len(ys) - 1)
-        vs = sum((x - mx) ** 2 for x in xs) / (len(xs) - 1)
-        out["beta"] = cov / vb if vb else None
-        out["correlation"] = cov / math.sqrt(vb * vs) if vb and vs else None
+    for suffix, bb in (("", b), ("2", dict(bench2 or {}))):
+        pairs = [(x, bb[k]) for k, x in s if k in bb]
+        if len(pairs) >= 10:
+            xs, ys = zip(*pairs)
+            mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+            cov = sum((x - mx) * (y - my) for x, y in pairs) / (len(pairs) - 1)
+            vb = sum((y - my) ** 2 for y in ys) / (len(ys) - 1)
+            vs = sum((x - mx) ** 2 for x in xs) / (len(xs) - 1)
+            out["beta" + suffix] = cov / vb if vb else None
+            out["correlation" + suffix] = cov / math.sqrt(vb * vs) if vb and vs else None
     return out
 
 
@@ -331,6 +336,7 @@ def fetch(ticker: str, cik: str | None = None) -> MarketData:
     try:
         md.daily = _daily_closes(yf, sym)
         md.bench_daily = _daily_closes(yf, BENCHMARK)
+        md.small_daily = _daily_closes(yf, SMALL_CAP)
     except Exception as exc:
         md.errors.append(f"returns: {exc}")
     if cik:
@@ -375,7 +381,7 @@ def load(ticker: str, refresh: bool = False, cik: str | None = None) -> MarketDa
             cached = MarketData.from_dict(json.loads(path.read_text()))
         except Exception:
             cached = None
-    if cached and not refresh and cached.daily:
+    if cached and not refresh and cached.daily and cached.small_daily:
         age = datetime.now(timezone.utc) - datetime.fromisoformat(cached.fetched_at)
         if age.total_seconds() < CACHE_HOURS * 3600:
             return cached
