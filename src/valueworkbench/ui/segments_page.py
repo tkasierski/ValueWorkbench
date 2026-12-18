@@ -108,10 +108,10 @@ class SegmentsPage(PanelPage):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
-        self.table.verticalHeader().setDefaultSectionSize(24)
+        self.table.verticalHeader().setDefaultSectionSize(26)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.table.verticalHeader().setStyleSheet(f"QHeaderView::section {{ color: {theme.TEXT}; background: {theme.PANEL}; "
-                                                  f"border: none; padding-left: 6px; font-weight: 400; }}")
+                                                  f"border: none; padding: 0px 6px; font-weight: 400; }}")
         bl.addWidget(self.table, 1)
         self.notes = QLabel("")
         self.notes.setWordWrap(True)
@@ -193,7 +193,7 @@ class SegmentsPage(PanelPage):
                 if c not in t.columns:
                     it.setForeground(QColor(theme.BLUE))
                 self.table.setItem(i, j, it)
-        self.table.resizeColumnsToContents()
+        theme.fit_columns(self.table)
         self.notes.setText("\n".join(r["notes"]))
         n_filings = self.seg[self.seg["axis"] == a]["accn"].nunique()
         self.src.setText(f"Source: {n_filings} 10-K XBRL filings (single-axis facts on "

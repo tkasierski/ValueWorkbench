@@ -22,6 +22,7 @@ from ..config import data_dir
 
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
+SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
 
 
 class EdgarError(RuntimeError):
@@ -114,3 +115,15 @@ class EdgarClient:
         body_path.write_bytes(content)
         meta_path.write_text(json.dumps({"fetched_at": fetched_at, "sha256": sha, "url": url}), encoding="utf-8")
         return RawFacts(cik, json.loads(content), fetched_at, url, sha, False)
+
+    def profile(self, cik: str | int, max_age_days: float = 30) -> dict:
+        """SIC code and description from SEC submissions (cached; only the small profile is kept)."""
+        cik = normalize_cik(cik)
+        path = self.cache_dir / f"CIK{cik}.profile.json"
+        if path.exists() and (time.time() - path.stat().st_mtime) < max_age_days * 86400:
+            return json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(self._get(SUBMISSIONS_URL.format(cik=cik)))
+        prof = {k: raw.get(k) for k in ("sic", "sicDescription", "fiscalYearEnd", "stateOfIncorporation",
+                                        "category", "exchanges")}
+        path.write_text(json.dumps(prof), encoding="utf-8")
+        return prof

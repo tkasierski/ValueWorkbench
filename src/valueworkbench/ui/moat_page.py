@@ -39,12 +39,16 @@ class MoatPage(PanelPage):
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.verticalHeader().setDefaultSectionSize(24)
+        self.table.verticalHeader().setDefaultSectionSize(26)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.table.verticalHeader().setStyleSheet(f"QHeaderView::section {{ color: {theme.TEXT}; background: {theme.PANEL}; "
-                                                  f"border: none; padding-left: 6px; font-weight: 400; }}")
+                                                  f"border: none; padding: 0px 6px; font-weight: 400; }}")
         self.table.horizontalScrollBar().rangeChanged.connect(
             lambda _lo, hi: self.table.horizontalScrollBar().setValue(hi))
+        self.verdict = QLabel("")
+        self.verdict.setWordWrap(True)
+        self.verdict.setStyleSheet(f"color: {theme.TEXT}; background: transparent; font-weight: 600;")
+        rl.addWidget(self.verdict)
         rl.addWidget(self.table, 1)
         note = QLabel("What the business has earned on the capital it uses. Returns persistently above the cost of "
                       "capital are evidence of a moat; whether they can last is the qualitative question. "
@@ -52,7 +56,7 @@ class MoatPage(PanelPage):
         note.setWordWrap(True)
         note.setStyleSheet(f"color: {theme.FAINT}; background: transparent;")
         rl.addWidget(note)
-        p = self.add_panel("returns", "RETURNS ON CAPITAL  ·  EVIDENCE", rc, Qt.LeftDockWidgetArea)
+        p = self.add_panel("returns", "VALUE CREATION  ·  DUPONT, RESIDUAL INCOME, ROIC vs WACC", rc, Qt.LeftDockWidgetArea)
         sc, sl = card()
         t = QLabel("Your moat scorecard goes here: sources of advantage, evidence for and against, durability. "
                    "You fill it in; nothing is scored automatically. We'll build it out next.")
@@ -65,6 +69,7 @@ class MoatPage(PanelPage):
 
     def set_data(self, statements, model_result, roic_fy):
         hist = returns.history(statements, model_result, roic_fy)
+        self.verdict.setText(returns.hit_rate_text(hist))
         self.table.clear()
         self.table.setRowCount(len(ROWS))
         self.table.setColumnCount(len(hist))
@@ -90,4 +95,4 @@ class MoatPage(PanelPage):
                 if key in ("ke", "wacc"):
                     it.setForeground(QBrush(QColor(theme.MUTED)))
                 self.table.setItem(i, j, it)
-        self.table.resizeColumnsToContents()
+        theme.fit_columns(self.table)

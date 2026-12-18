@@ -154,7 +154,7 @@ class BuffettPage(PanelPage):
         # ----- middle: owner earnings grid -----
         mid, ml = card()
         self.grid = QTableWidget()
-        self.grid.verticalHeader().setDefaultSectionSize(24)
+        self.grid.verticalHeader().setDefaultSectionSize(26)
         self.grid.setShowGrid(False)
         self.grid.setAlternatingRowColors(True)
         self.grid.itemChanged.connect(self._cell_edited)
@@ -213,7 +213,7 @@ class BuffettPage(PanelPage):
     def _table_style(self, t: QTableWidget):
         t.setEditTriggers(QAbstractItemView.NoEditTriggers)
         t.setShowGrid(False)
-        t.verticalHeader().setDefaultSectionSize(24)
+        t.verticalHeader().setDefaultSectionSize(26)
         t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         t.setFixedHeight(t.rowCount() * 24 + 34)
 
@@ -330,7 +330,7 @@ class BuffettPage(PanelPage):
         self.grid.setHorizontalHeaderLabels([x.period for x in r.rows])
         self.grid.setVerticalHeaderLabels([name for name, _, _ in rows])
         self.grid.verticalHeader().setStyleSheet(f"QHeaderView::section {{ color: {theme.TEXT}; background: {theme.PANEL}; "
-                                                 f"border: none; padding-left: 6px; font-weight: 400; }}")
+                                                 f"border: none; padding: 0px 6px; font-weight: 400; }}")
         for c, yr in enumerate(r.rows):
             in_window = yr.period in r.window_periods
             for i, (name, fn, style) in enumerate(rows):
@@ -360,7 +360,7 @@ class BuffettPage(PanelPage):
                     it.setBackground(QBrush(QColor(theme.AMBER_BG)))
                     it.setToolTip("\n".join(yr.flags))
                 self.grid.setItem(i, c, it)
-        self.grid.resizeColumnsToContents()
+        theme.fit_columns(self.grid)
         # latest periods are what matter: show the right end first
         last = self.grid.columnCount() - 1
         if last >= 0:

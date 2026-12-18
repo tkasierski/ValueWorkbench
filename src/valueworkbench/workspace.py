@@ -28,6 +28,7 @@ class CompanyData:
     unmapped: pd.DataFrame | None = None    # filed rows we couldn't place (latest filings)
     checks: list[Check] | None = None
     segments: pd.DataFrame | None = None    # segment / product / geography facts from 10-Ks
+    profile: dict | None = None             # SEC submissions profile: sic, sicDescription, ...
 
 
 def apply_overrides(statements: StatementSet, overrides: dict) -> None:
@@ -89,4 +90,43 @@ def load_company(ticker_or_cik: str, settings: Settings, store: Store, refresh: 
                        factmod.tag_labels(raw.payload))
     rebuild(data, settings, store)
     data.segments = store.segment_rows(cik)
+    try:
+        data.profile = client.profile(cik)
+    except Exception:
+        data.profile = None
     return data
+
+
+@dataclass
+class Peer:
+    ticker: str
+    cik: str
+    name: str
+    statements: StatementSet | None
+    market: object | None
+    error: str = ""
+
+
+def load_peer(ticker: str, settings: Settings, client: EdgarClient | None = None, with_market: bool = True) -> Peer:
+    """A guideline company: SEC companyfacts + Yahoo price, NOT saved to your NAMES list.
+    Companies that file in IFRS (20-F/40-F filers) have no us-gaap facts and come back empty."""
+    t = ticker.strip().upper()
+    try:
+        client = client or EdgarClient(settings.sec_user_agent)
+        cik, t2, name = client.lookup(t)
+        raw = client.company_facts(cik)
+        facts = factmod.flatten(raw.payload)
+        st = build(facts, cik, name or raw.payload.get("entityName", ""), years=settings.history_years,
+                   include_leases_in_debt=settings.include_operating_leases_in_debt)
+        if not st.periods:
+            return Peer(t, cik, name, None, None, "No US GAAP annual data (IFRS filer?)")
+    except Exception as e:  # noqa: BLE001 - shown to the user per peer
+        return Peer(t, "", "", None, None, str(e))
+    md = None
+    if with_market:
+        from . import market
+        try:
+            md = market.load(t2 or t, cik=cik)
+        except Exception:
+            md = None
+    return Peer(t2 or t, cik, name, st, md)

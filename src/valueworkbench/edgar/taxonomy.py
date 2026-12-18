@@ -130,6 +130,7 @@ BALANCE_SHEET = [
     L("Equity", "Shareholders' equity", [
         "StockholdersEquity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
     ], INSTANT),
+    L("RetainedEarnings", "Retained earnings (accumulated deficit)", ["RetainedEarningsAccumulatedDeficit"], INSTANT),
     L("SharesOutstanding", "Shares outstanding (period-end)", ["CommonStockSharesOutstanding"], INSTANT, unit="shares"),
 ]
 

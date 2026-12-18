@@ -53,3 +53,28 @@ def history(st: StatementSet, model=None, roic_fy: dict | None = None) -> list[d
         r["oe_roic"] = (roic_fy or {}).get(lab)
         out.append(r)
     return out
+
+
+def hit_rate(hist: list[dict]) -> dict:
+    """Fiscal years only (LTM overlaps the last FY). Counts years with a positive spread."""
+    fy = [h for h in hist if not h["label"].startswith("LTM")]
+    out = {}
+    for key in ("roe_spread", "roic_spread"):
+        vals = [h[key] for h in fy if h.get(key) is not None]
+        out[key] = (sum(v > 0 for v in vals), len(vals))
+    ri = [h["ri"] for h in fy if h.get("ri") is not None]
+    out["ri_total"] = sum(ri) if ri else None
+    out["ri_years"] = len(ri)
+    return out
+
+
+def hit_rate_text(hist: list[dict]) -> str:
+    h = hit_rate(hist)
+    parts = []
+    for key, name in (("roic_spread", "ROIC beat WACC"), ("roe_spread", "ROE beat the cost of equity")):
+        won, n = h[key]
+        if n:
+            parts.append(f"{name} in {won} of {n} fiscal years")
+    if h["ri_total"] is not None:
+        parts.append(f"cumulative residual income ${h['ri_total'] / 1e6:,.0f}mm over {h['ri_years']} years")
+    return "; ".join(parts) + "." if parts else "Not enough history to score value creation."

@@ -225,7 +225,7 @@ class OverviewPage(PanelPage):
         t.verticalHeader().setDefaultSectionSize(26)
         t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         t.verticalHeader().setStyleSheet(f"QHeaderView::section {{ color: {theme.TEXT}; background: {theme.PANEL}; "
-                                         f"border: none; padding-left: 6px; font-weight: 400; }}")
+                                         f"border: none; padding: 0px 6px; font-weight: 400; }}")
 
     def _fill(self, t: QTableWidget, labels: list[str], rows: list[list[str]]):
         t.setRowCount(len(labels))

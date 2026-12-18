@@ -107,8 +107,8 @@ class ModelPage(PanelPage):
         self.cc_out.setStyleSheet(f"color: {theme.MUTED}; background: transparent;")
         cl.addWidget(self.cc_out)
         cl.addStretch()
-        cc.setMinimumWidth(380)
-        cc.setMaximumWidth(460)
+        cc.setMinimumWidth(500)
+        cc.setMaximumWidth(560)
         p_cc = self.add_panel("capital", "COST OF CAPITAL", cc, Qt.LeftDockWidgetArea)
 
         # drivers
@@ -116,11 +116,11 @@ class ModelPage(PanelPage):
         self.drivers = QTableWidget(0, 3)
         self.drivers.setHorizontalHeaderLabels(["Suggested", "Yours", "Active"])
         self.drivers.setShowGrid(False)
-        self.drivers.verticalHeader().setDefaultSectionSize(24)
-        self.drivers.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        self.drivers.horizontalHeader().setMinimumSectionSize(70)
+        self.drivers.verticalHeader().setDefaultSectionSize(26)
+        self.drivers.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.drivers.horizontalHeader().setMinimumSectionSize(56)
         self.drivers.verticalHeader().setStyleSheet(f"QHeaderView::section {{ color: {theme.TEXT}; background: {theme.PANEL}; "
-                                                    f"border: none; padding-left: 6px; font-weight: 400; }}")
+                                                    f"border: none; padding: 0px 6px; font-weight: 400; }}")
         self.drivers.itemChanged.connect(self._driver_edited)
         dl.addWidget(self.drivers, 1)
         hint = QLabel("Type in the blue Yours column to override (10 = 10%). Clear a cell to go back to the suggestion. "
@@ -136,10 +136,10 @@ class ModelPage(PanelPage):
         self.grid.setShowGrid(False)
         self.grid.setAlternatingRowColors(True)
         self.grid.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.grid.verticalHeader().setDefaultSectionSize(24)
+        self.grid.verticalHeader().setDefaultSectionSize(26)
         self.grid.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.grid.verticalHeader().setStyleSheet(f"QHeaderView::section {{ color: {theme.TEXT}; background: {theme.PANEL}; "
-                                                 f"border: none; padding-left: 6px; font-weight: 400; }}")
+                                                 f"border: none; padding: 0px 6px; font-weight: 400; }}")
         fl.addWidget(self.grid, 1)
         p_fc = self.add_panel("forecast", "FORECAST  ·  $mm", fc, right_of=p_cc)
         self.add_panel("drivers", "DRIVERS", self._drivers_card, below=p_cc)
@@ -283,6 +283,7 @@ class ModelPage(PanelPage):
                     if j == 0:
                         it.setForeground(QBrush(QColor(theme.MUTED)))
                 self.drivers.setItem(i, j, it)
+        theme.fit_columns(self.drivers)
         self._loading = False
 
         # forecast grid: last 3 FY + LTM, years 1..10, terminal
@@ -311,7 +312,7 @@ class ModelPage(PanelPage):
                 if key == "fcff" and not is_hist:
                     it.setForeground(QBrush(QColor(theme.ACCENT)))
                 self.grid.setItem(i, j, it)
-        self.grid.resizeColumnsToContents()
+        theme.fit_columns(self.grid)
 
         v, ri = r.valuation, r.ri
         price = v["price"]

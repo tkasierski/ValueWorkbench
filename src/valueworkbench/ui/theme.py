@@ -113,3 +113,20 @@ def apply(app) -> None:
     app.setPalette(pal)
     app.setFont(ui_font(10))
     app.setStyleSheet(stylesheet())
+
+
+def fit_columns(table, extra: int = 22) -> None:
+    """resizeColumnsToContents measures header text in the plain font, but headers are drawn
+    semi-bold with padding, so long titles got clipped ("uggeste"). Size to the wider of the two."""
+    from PySide6.QtGui import QFontMetrics
+    table.resizeColumnsToContents()
+    f = table.horizontalHeader().font()
+    f.setWeight(QFont.DemiBold)
+    fm = QFontMetrics(f)
+    for c in range(table.columnCount()):
+        item = table.horizontalHeaderItem(c)
+        if item is None:
+            continue
+        need = fm.horizontalAdvance(item.text()) + extra
+        if table.columnWidth(c) < need:
+            table.setColumnWidth(c, need)
