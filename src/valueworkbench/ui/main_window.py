@@ -35,6 +35,7 @@ from .comps_page import CompsPage
 from .summary_page import SummaryPage
 from .where_to_care_page import WhereToCarePage
 from .management_page import ManagementPage
+from .documents_page import DocumentsPage
 from .factors_page import FactorsPage
 from .watchlist import Watchlist, status as target_status
 from .panels import LAYOUT_VERSION, PanelPage, layout_settings
@@ -44,7 +45,7 @@ STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
 # Tabs follow the order of the analysis: orient, judge the business, find what matters,
 # then value it, then write down the decision. Financials and Theoretical Loss are reference.
 FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", True), ("MANAGEMENT", True), ("WHERE TO CARE", True), ("CRITICAL FACTORS", True),
-             ("BUFFETT STYLE", True), ("MODEL", True), ("RATIOS", True), ("COMPS", True), ("SUMMARY", True),
+             ("BUFFETT STYLE", True), ("MODEL", True), ("RATIOS", True), ("COMPS", True), ("SUMMARY", True), ("DOCUMENTS", True),
              ("JOURNAL", False),
              ("FINANCIALS", True), ("THEORETICAL LOSS", False)]
 
@@ -239,7 +240,10 @@ class MainWindow(QMainWindow):
         self.factors.changed.connect(lambda body: self._save_analysis("factors", body))
         self.mgmt = ManagementPage()
         self.mgmt.changed.connect(lambda body: self._save_analysis("management", body))
-        built = {"MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
+        from ..library import SecDocs
+        self.docs = DocumentsPage(self.store, SecDocs(self.settings.sec_user_agent or "ValueWorkbench user@example.com"))
+        self.docs.changed.connect(lambda body: self._save_analysis("documents", body))
+        built = {"DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
                  "MODEL": self.model, "MOAT": self.moat, "RATIOS": self.ratios, "COMPS": self.comps,
                  "SUMMARY": self.summary, "FINANCIALS": body}
         for name, _ in FUNCTIONS:
@@ -742,6 +746,7 @@ class MainWindow(QMainWindow):
         self.summary.set_data(self.data.statements, self.data.profile)
         self.moat.set_card(self.store.load_assumptions(self.data.cik, "moat"), self._moat_others())
         self.moat.set_versions(self.store.versions(self.data.cik, "moat"))
+        self.docs.set_company(self.data.cik, self.data.filings, self.store.load_assumptions(self.data.cik, "documents"))
         self.mgmt.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "management"),
                            self.buffett.result, self.data.filings,
                            self.model.result.history if self.model.result else [])
@@ -1036,6 +1041,8 @@ class MainWindow(QMainWindow):
 
     def open_settings(self) -> bool:
         ok = SettingsDialog(self.settings, self).exec() == QDialog.Accepted
+        if ok and hasattr(self, "docs") and self.settings.sec_user_agent:
+            self.docs.sec.ua = self.settings.sec_user_agent
         if ok and self.data:
             self.statusBar().showMessage("Settings saved. Reload to apply.")
         return ok

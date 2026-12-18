@@ -21,3 +21,23 @@ def test_dilution_and_flags():
     assert neo[0]["total"] == 10 and neo[0]["pct_ni"] == pytest.approx(10 / 90)
     body = G.normalize({"grades": {"capital": {"grade": 4}}, "gov": {"founder": "yes"}})
     assert body["grades"]["capital"]["grade"] == 4 and body["grades"]["candor"]["grade"] is None
+
+
+def test_library_import_and_search(tmp_path, monkeypatch):
+    monkeypatch.setenv("VALUEWORKBENCH_HOME", str(tmp_path))
+    from valueworkbench import library as L
+    from valueworkbench.store import Store
+    store = Store(tmp_path / "w.db")
+    f = tmp_path / "call notes.txt"
+    f.write_text("Management said termite claims were rising in the Southeast.")
+    L.import_file(store, "1", f)
+    L.import_file(store, "1", f)                      # second copy gets a new name
+    docs = store.documents("1", "termite")
+    assert len(docs) == 2 and "termite" in L.snippet(docs[0]["text"], "termite")
+    assert store.documents("1", "nothing-here") == []
+    fil = [{"form": "8-K", "filed": "2026-10-21", "items": "2.02,9.01", "desc": "", "url": "u"},
+           {"form": "8-K", "filed": "2026-11-23", "items": "1.01,9.01", "desc": "", "url": "u"},
+           {"form": "10-K", "filed": "2026-02-01", "items": "", "desc": "Annual report", "url": "u"}]
+    assert len(L.filter_filings(fil, "Earnings & updates (8-K 2.02 / 7.01 / 8.01)")) == 1
+    assert L.describe_items("2.02,9.01") == "2.02 Results of operations"
+    assert L.html_to_text("<p>Hi&amp;bye</p><script>x</script>") == "Hi&bye"

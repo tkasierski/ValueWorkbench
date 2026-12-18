@@ -74,6 +74,17 @@ CREATE TABLE IF NOT EXISTS assumptions (
     body TEXT NOT NULL,         -- JSON; every save is kept, latest wins
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cik TEXT NOT NULL,
+    path TEXT NOT NULL,         -- file in the library folder
+    title TEXT NOT NULL,
+    kind TEXT,                  -- 'file', '10-K', '8-K Ex 99.1', ...
+    source TEXT,                -- URL it came from, if any
+    doc_date TEXT,
+    text TEXT,                  -- extracted text, for search
+    added_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     cik TEXT NOT NULL,
@@ -266,3 +277,29 @@ class Store:
             q += " AND topic=?"
             args.append(topic)
         return self.db.execute(q + " ORDER BY id", args).fetchall()
+
+    # ----- documents library -----
+    def add_document(self, cik: str, path: str, title: str, kind: str, source: str, doc_date: str, text: str) -> int:
+        cur = self.db.execute(
+            "INSERT INTO documents (cik, path, title, kind, source, doc_date, text, added_at) VALUES (?,?,?,?,?,?,?,?)",
+            (cik, path, title, kind, source, doc_date, text, _now()))
+        self.db.commit()
+        return cur.lastrowid
+
+    def documents(self, cik: str, query: str = "") -> list[dict]:
+        q = "SELECT id, path, title, kind, source, doc_date, added_at, text FROM documents WHERE cik = ?"
+        args = [cik]
+        if query.strip():
+            q += " AND (lower(title) LIKE ? OR lower(text) LIKE ?)"
+            like = f"%{query.strip().lower()}%"
+            args += [like, like]
+        rows = self.db.execute(q + " ORDER BY coalesce(doc_date, added_at) DESC", args).fetchall()
+        keys = ["id", "path", "title", "kind", "source", "doc_date", "added_at", "text"]
+        return [dict(zip(keys, r)) for r in rows]
+
+    def remove_document(self, doc_id: int):
+        self.db.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+        self.db.commit()
+
+    def has_document_source(self, cik: str, source: str) -> bool:
+        return self.db.execute("SELECT 1 FROM documents WHERE cik = ? AND source = ?", (cik, source)).fetchone() is not None
