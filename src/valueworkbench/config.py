@@ -34,6 +34,9 @@ class Settings:
     history_years: int = 10
     # Read each 10-K/10-Q's own statements (slower first load, catches company-specific tags).
     read_filings: bool = True
+    # Daily backups of the database and library. Empty folder = <data folder>/backups.
+    backups_enabled: bool = True
+    backup_dir: str = ""
     extra: dict = field(default_factory=dict)
 
     @classmethod

@@ -65,8 +65,12 @@ def stylesheet() -> str:
     #CompanyName {{ font-size: 12pt; color: {MUTED}; }}
     #Meta {{ color: {FAINT}; }}
 
-    QTabBar::tab {{ background: transparent; color: {MUTED}; padding: 8px 7px; border: none; font-size: 11px;
+    QTabBar::tab {{ background: transparent; color: {MUTED}; padding: 8px 10px; border: none; font-size: 12px;
                    border-bottom: 2px solid transparent; font-weight: 600; letter-spacing: 0.3px; }}
+    QPushButton#Group {{ background: transparent; color: {MUTED}; border: 1px solid transparent; border-radius: 6px;
+                         padding: 4px 10px; font-weight: 700; font-size: 11px; letter-spacing: 0.6px; }}
+    QPushButton#Group:checked {{ color: {BG}; background: {AMBER}; }}
+    QPushButton#Group:hover:!checked {{ color: {TEXT}; border-color: {BORDER}; }}
     QTabBar::tab:selected {{ color: {AMBER}; border-bottom: 2px solid {AMBER}; }}
     QTabBar::tab:disabled {{ color: {FAINT}; }}
     QTabBar::tab:hover:!selected {{ color: {TEXT}; }}

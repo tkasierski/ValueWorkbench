@@ -10,6 +10,8 @@ Layout (terminal-style, every side panel dockable):
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QPixmap, QAction, QBrush, QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -40,6 +42,7 @@ from .factors_page import FactorsPage
 from .news_page import NewsPage
 from .journal_page import JournalPage
 from .notes_page import NotesPage
+from .theoretical_loss_page import TheoreticalLossPage
 from .ownership_page import OwnershipPage
 from .reverse_dcf_page import ReverseDcfPage
 from ..analysis.reverse_dcf import RdcfInputs
@@ -48,12 +51,15 @@ from .panels import LAYOUT_VERSION, PanelPage, layout_settings
 
 KEY_ROLE = Qt.UserRole
 STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
-# Tabs follow the order of the analysis: orient, judge the business, find what matters,
-# then value it, then write down the decision. Financials and Theoretical Loss are reference.
-FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", True), ("MANAGEMENT", True), ("OWNERSHIP", True), ("WHERE TO CARE", True), ("CRITICAL FACTORS", True),
-             ("BUFFETT STYLE", True), ("MODEL", True), ("REVERSE DCF", True), ("RATIOS", True), ("COMPS", True), ("SUMMARY", True), ("DOCUMENTS", True), ("NEWS", True),
-             ("NOTES", True), ("JOURNAL", True),
-             ("FINANCIALS", True), ("THEORETICAL LOSS", False)]
+# Pages are grouped in the order of the analysis: judge the business, find what matters, value it,
+# check the numbers, then write it down. The group bar picks a group; the tab bar shows its pages.
+GROUPS = [("BUSINESS", ["OVERVIEW", "SEGMENTS", "MOAT", "MANAGEMENT", "OWNERSHIP"]),
+          ("WHAT MATTERS", ["WHERE TO CARE", "CRITICAL FACTORS", "NEWS"]),
+          ("VALUATION", ["BUFFETT STYLE", "MODEL", "REVERSE DCF", "THEORETICAL LOSS", "COMPS"]),
+          ("CHECKS", ["RATIOS", "SUMMARY", "FINANCIALS"]),
+          ("RECORD", ["DOCUMENTS", "NOTES", "JOURNAL"])]
+FUNCTIONS = [(name, True) for _g, names in GROUPS for name in names]
+GROUP_OF = {name: g for g, names in GROUPS for name in names}
 
 
 def fmt(value: float | None, unit: str) -> str:
@@ -86,6 +92,25 @@ class SettingsDialog(QDialog):
         form.addRow("Fiscal years shown", self.years)
         form.addRow(self.leases)
         form.addRow(self.filings)
+        from .. import backup as _b
+        self.bk_on = QCheckBox("Back up my work once a day (database, notes, library)")
+        self.bk_on.setChecked(settings.backups_enabled)
+        self.bk_dir = QLineEdit(settings.backup_dir)
+        self.bk_dir.setPlaceholderText(str(_b.target(None).parent) + "   (pick a Dropbox / OneDrive folder for an off-PC copy)")
+        pick = QPushButton("Browse…")
+        pick.clicked.connect(self._pick_dir)
+        now = QPushButton("Back up now")
+        now.clicked.connect(self._backup_now)
+        row = QHBoxLayout()
+        row.addWidget(self.bk_dir, 1)
+        row.addWidget(pick)
+        row.addWidget(now)
+        lb = _b.last_backup(settings.backup_dir)
+        self.bk_note = QLabel(f"Last backup: {lb.isoformat() if lb else 'none yet'}. Keeps 14 daily + 12 monthly copies.")
+        self.bk_note.setObjectName("Meta")
+        form.addRow(self.bk_on)
+        form.addRow("Backup folder", row)
+        form.addRow(self.bk_note)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -99,8 +124,24 @@ class SettingsDialog(QDialog):
         self.settings.history_years = self.years.value()
         self.settings.include_operating_leases_in_debt = self.leases.isChecked()
         self.settings.read_filings = self.filings.isChecked()
+        self.settings.backups_enabled = self.bk_on.isChecked()
+        self.settings.backup_dir = self.bk_dir.text().strip()
         self.settings.save()
         super().accept()
+
+    def _pick_dir(self):
+        d = QFileDialog.getExistingDirectory(self, "Backup folder", self.bk_dir.text() or str(Path.home()))
+        if d:
+            self.bk_dir.setText(d)
+
+    def _backup_now(self):
+        from .. import backup as _b
+        try:
+            r = _b.run(self.bk_dir.text().strip() or None)
+            self.bk_note.setText(f"Backed up to {r['folder']} ({r['bytes'] / 1e6:,.1f} MB database, "
+                                 f"{r['library_files']} library files copied).")
+        except Exception as e:  # noqa: BLE001
+            self.bk_note.setText(f"Backup failed: {e}")
 
 
 class Loader(QObject):
@@ -189,6 +230,20 @@ class MainWindow(QMainWindow):
         tabs_row = QWidget()
         tl = QHBoxLayout(tabs_row)
         tl.setContentsMargins(14, 0, 14, 0)
+        self.group_buttons = {}
+        self._last_in_group = {}
+        for gi, (g, _names) in enumerate(GROUPS):
+            gb = QPushButton(g)
+            gb.setObjectName("Group")
+            gb.setCheckable(True)
+            gb.setToolTip(f"{g.title()}  (Ctrl+{gi + 1})")
+            gb.clicked.connect(lambda _c=False, g=g: self.show_group(g))
+            QShortcut(QKeySequence(f"Ctrl+{gi + 1}"), self, activated=lambda g=g: self.show_group(g))
+            tl.addWidget(gb)
+            self.group_buttons[g] = gb
+        sep = QLabel("│")
+        sep.setStyleSheet(f"color: {theme.BORDER}; background: transparent; padding: 0 6px;")
+        tl.addWidget(sep)
         tl.addWidget(self.tabs)
         tl.addStretch()
         self.panels_btn = QPushButton("Panels ▾")
@@ -265,7 +320,9 @@ class MainWindow(QMainWindow):
         self.journal.entry_added.connect(self._add_journal_entry)
         self.journal.flags_changed.connect(self._journal_flags)
         self.notes_page = NotesPage(self.store)
-        built = {"NOTES": self.notes_page, "JOURNAL": self.journal, "OWNERSHIP": self.own, "REVERSE DCF": self.rdcf, "NEWS": self.news, "DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
+        self.tloss = TheoreticalLossPage()
+        self.tloss.changed.connect(lambda body: self._save_analysis("theoretical_loss", body))
+        built = {"THEORETICAL LOSS": self.tloss, "NOTES": self.notes_page, "JOURNAL": self.journal, "OWNERSHIP": self.own, "REVERSE DCF": self.rdcf, "NEWS": self.news, "DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
                  "MODEL": self.model, "MOAT": self.moat, "RATIOS": self.ratios, "COMPS": self.comps,
                  "SUMMARY": self.summary, "FINANCIALS": body}
         for name, _ in FUNCTIONS:
@@ -279,9 +336,15 @@ class MainWindow(QMainWindow):
         self._notes_timer.setSingleShot(True)
         self._notes_timer.setInterval(800)
         self._notes_timer.timeout.connect(self._save_notes)
+        self._backup_timer = QTimer(self)
+        self._backup_timer.setInterval(3600 * 1000)       # hourly check; backs up once per day
+        self._backup_timer.timeout.connect(self._auto_backup)
+        self._backup_timer.start()
+        QTimer.singleShot(5000, self._auto_backup)
         self._pending_notes = None
         self.market = None
         self.tabs.currentChanged.connect(self._switch_page)
+        self.show_group(GROUPS[0][0])
         self._switch_page(0)
         outer.addWidget(self.pages, 1)
         self.setCentralWidget(central)
@@ -444,8 +507,21 @@ class MainWindow(QMainWindow):
             if isinstance(page, PanelPage):
                 page.save_layout()
 
+    def _auto_backup(self):
+        import os
+        if os.environ.get("VALUEWORKBENCH_OFFLINE") or not self.settings.backups_enabled:
+            return
+        from .. import backup as _b
+        try:
+            if _b.due(self.settings.backup_dir or None):
+                r = _b.run(self.settings.backup_dir or None)
+                self.statusBar().showMessage(f"Daily backup saved to {r['folder']}.", 8000)
+        except Exception as e:  # noqa: BLE001
+            self.statusBar().showMessage(f"Daily backup failed: {e}  (Settings > Backup folder)")
+
     def closeEvent(self, event):
         self.notes_page.flush()
+        self._auto_backup()
         self.save_layouts()
         self.comps.wait()
         for name in ("_thread", "_mthread", "_pthread"):
@@ -635,6 +711,7 @@ class MainWindow(QMainWindow):
         self.summary.set_market(md)
         self.mgmt.set_market(md)
         self.wtc.set_market(md, self._ke())
+        self.tloss.set_market(md.price if md else None, md.daily if md else None)
         self._refresh_factor_sizing()
         self.ratios.set_market(md)
         self.comps.subject_md = md
@@ -853,6 +930,8 @@ class MainWindow(QMainWindow):
                           self.data.segments, self._ke())
         self.wtc.set_versions(self.store.versions(self.data.cik, "where_to_care"))
         self.factors.set_data(self.store.load_assumptions(self.data.cik, "factors"))
+        self.tloss.price = self.tloss.daily = None
+        self.tloss.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "theoretical_loss"))
         self.notes_page.set_company(self.data.cik, self.store.load_assumptions(self.data.cik, "notes"))
         self.journal.set_data(self.store.load_assumptions(self.data.cik, "journal"),
                               self.store.notes(self.data.cik, "journal"))
@@ -867,7 +946,30 @@ class MainWindow(QMainWindow):
                                self.store.load_assumptions(self.data.cik, "comps"))
         self._refresh_journal_metrics()
 
+    def show_group(self, group: str):
+        """Show only this group's tabs and open the page last used in it (else its first)."""
+        names = dict(GROUPS)[group]
+        want = self._last_in_group.get(group, names[0])
+        idx = [n for n, _ in FUNCTIONS].index(want)
+        self._group = group
+        self.tabs.blockSignals(True)          # hiding the current tab makes Qt jump tabs; ignore that
+        self.tabs.setTabVisible(idx, True)
+        self.tabs.setCurrentIndex(idx)
+        for i, (name, enabled) in enumerate(FUNCTIONS):
+            self.tabs.setTabVisible(i, enabled and GROUP_OF[name] == group)
+        self.tabs.setCurrentIndex(idx)
+        self.tabs.blockSignals(False)
+        for g, b in self.group_buttons.items():
+            b.setChecked(g == group)
+        self._switch_page(idx)
+
     def _switch_page(self, index: int):
+        if 0 <= index < len(FUNCTIONS):
+            name = FUNCTIONS[index][0]
+            g = GROUP_OF[name]
+            self._last_in_group[g] = name
+            if getattr(self, "_group", None) != g:
+                self.show_group(g)
         if index < self.pages.count():
             self.pages.setCurrentIndex(index)
         if 0 <= index < len(FUNCTIONS) and FUNCTIONS[index][0] == "JOURNAL":

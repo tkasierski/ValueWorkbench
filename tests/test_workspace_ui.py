@@ -62,6 +62,14 @@ def test_window_populates(env, monkeypatch):
     assert win.tree.headerItem().text(win.tree.columnCount() - 1) == "LTM Sep-2026"
     assert [win.tabs.tabText(i) for i in range(win.tabs.count())][:7] == \
         ["OVERVIEW", "SEGMENTS", "MOAT", "MANAGEMENT", "OWNERSHIP", "WHERE TO CARE", "CRITICAL FACTORS"]
+    # grouped navigation: only the current group's tabs are visible; opening a page switches group
+    vis = [win.tabs.tabText(i) for i in range(win.tabs.count()) if win.tabs.isTabVisible(i)]
+    assert vis == ["OVERVIEW", "SEGMENTS", "MOAT", "MANAGEMENT", "OWNERSHIP"]
+    win.tabs.setCurrentIndex([win.tabs.tabText(i) for i in range(win.tabs.count())].index("JOURNAL"))
+    assert win.group_buttons["RECORD"].isChecked() and not win.tabs.isTabVisible(0)
+    win.show_group("BUSINESS")
+    win.show_group("RECORD")
+    assert win.tabs.tabText(win.tabs.currentIndex()) == "JOURNAL"     # remembers the last page per group
     assert win.watch.table.rowCount() == 1 and win.watch.table.item(0, 0).text() == "ROL"
     # model: an override saves per company; a named version can be reopened
     assert win.model.result is not None
