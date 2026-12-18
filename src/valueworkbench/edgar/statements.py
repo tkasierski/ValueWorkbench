@@ -207,10 +207,13 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
                         if cur["start"] is not None and pd.notna(cur["start"]):
                             if abs((cur["start"] - last_fy_end).days - 1) > 7:
                                 cell.warnings.append("YTD period does not start right after the last fiscal year end.")
-                    elif fy and cur is None:
-                        cell = Cell(None, warnings=["No 10-Q value; LTM left blank (see FY)."])
+                    elif fy is None and cur is None:
+                        cell = Cell(None)  # not filed at all; nothing to warn about
+                    elif cur is None:
+                        cell = Cell(None, warnings=["No value in the latest 10-Q; LTM left blank (see FY)."])
                     else:
-                        cell = Cell(None, warnings=["Missing a piece of FY + YTD - prior YTD."])
+                        missing = [n for n, v in (("last FY", fy), ("prior-year YTD", py)) if v is None]
+                        cell = Cell(None, warnings=["LTM needs FY + YTD - prior YTD; missing " + ", ".join(missing) + "."])
                 ltm_parts[i.key] = parts
                 cells[(i.key, ltm.label)] = cell
         else:
