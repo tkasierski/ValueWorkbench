@@ -485,3 +485,13 @@ def logo(website: str) -> bytes | None:
     except Exception:
         pass
     return None
+
+
+def five_year_beta(md: MarketData | None, benchmark: str = "sp") -> float | None:
+    """5y monthly beta vs the S&P 500 (or Russell 2000), the Model's suggested beta."""
+    if not md or not md.daily:
+        return None
+    last = date.fromisoformat(max(md.daily))
+    start = period_start("5Y", last)
+    bench = md.small_daily if benchmark == "r2k" else md.bench_daily
+    return risk_stats(returns(md.daily, "M", start), returns(bench, "M", start), 12).get("beta")

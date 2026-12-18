@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 from ..analysis.buffett import MAINT_METHODS, BuffettAssumptions, BuffettResult, compute
 from . import theme
 from .panels import PanelPage
+from .versions import VersionsPanel
 
 EDITABLE = {"Nonrecurring gains (losses)": "nonrecurring", "Additional WC requirements": "extra_wc",
             "Growth capex": "growth_capex_override"}
@@ -202,6 +203,10 @@ class BuffettPage(PanelPage):
         sl.addWidget(self.sens)
         sl.addStretch()
         self.add_panel("sensitivity", "VALUE / SHARE  ·  RATE × GROWTH", sens, below=p_down)
+        self.versions = VersionsPanel("Value / sh")
+        vw, vwl = card()
+        vwl.addWidget(self.versions)
+        self.add_panel("versions", "VERSIONS", vw, below=p_left)
         self.resizeDocks([p_left, p_mid, p_val], [320, 700, 400], Qt.Horizontal)
         self.finish_layout()
 
@@ -256,8 +261,8 @@ class BuffettPage(PanelPage):
         a.intensity_window = self.iwindow.value()
         a.include_rou_in_assets = self.rou.isChecked()
         a.maint_method = self.method.currentData()
-        self.changed.emit(a.to_dict())
         self.recompute()
+        self.changed.emit(self.body())
 
     def _cell_edited(self, item: QTableWidgetItem):
         if self._loading:
@@ -276,8 +281,18 @@ class BuffettPage(PanelPage):
                 store[period] = float(text) * 1e6
             except ValueError:
                 pass
-        self.changed.emit(self.a.to_dict())
         self.recompute()
+        self.changed.emit(self.body())
+
+    def body(self) -> dict:
+        d = self.a.to_dict()
+        r = self.result
+        if r is not None:
+            d["_result"] = {"value_per_share": r.value_per_share, "price": r.price, "buy_price": r.buy_price}
+        return d
+
+    def set_versions(self, versions):
+        self.versions.set_versions(versions)
 
     # ----- render -----
     def recompute(self):

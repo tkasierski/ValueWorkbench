@@ -219,6 +219,32 @@ class Store:
                         (cik, analysis, json.dumps(body, sort_keys=True), _now()))
         self.db.commit()
 
+    def save_version(self, cik: str, analysis: str, body: dict, note: str):
+        """A named snapshot of your choices (kept alongside the running history)."""
+        import json
+        snap = dict(body, _version_note=note or "Saved version")
+        self.db.execute("INSERT INTO assumptions (cik, analysis, body, created_at) VALUES (?,?,?,?)",
+                        (cik, analysis + ":version", json.dumps(snap, sort_keys=True), _now()))
+        self.db.commit()
+
+    def versions(self, cik: str, analysis: str) -> list[tuple[str, str, dict]]:
+        """Your saved versions plus the last state of each day you worked on it, newest first.
+
+        Returns (kind, created_at, body) with kind "saved" or "auto".
+        """
+        import json
+        out = [("saved", c, json.loads(b)) for c, b in self.db.execute(
+            "SELECT created_at, body FROM assumptions WHERE cik=? AND analysis=? ORDER BY id DESC",
+            (cik, analysis + ":version"))]
+        seen = set()
+        for c, b in self.db.execute("SELECT created_at, body FROM assumptions WHERE cik=? AND analysis=? "
+                                    "ORDER BY id DESC", (cik, analysis)):
+            day = c[:10]
+            if day not in seen:
+                seen.add(day)
+                out.append(("auto", c, json.loads(b)))
+        return sorted(out, key=lambda x: x[1], reverse=True)
+
     def load_assumptions(self, cik: str, analysis: str) -> dict | None:
         import json
         row = self.db.execute("SELECT body FROM assumptions WHERE cik=? AND analysis=? ORDER BY id DESC LIMIT 1",

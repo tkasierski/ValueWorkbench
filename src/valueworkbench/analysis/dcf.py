@@ -1,0 +1,295 @@
+"""MODEL: driver-based 10-year forecast and FCFF DCF, rolled forward from LTM.
+
+Mirrors the 'Model' tab of first_pass_model.xlsx (verified against its cached values).
+Historical diagnostics (DuPont, ROE vs cost of equity) live on the Moat tab instead;
+residual income appears here only as a cross-check on the same forecast.
+
+Every driver has three cells, as in the template:
+  Suggested  computed from history (or a default)
+  Override   your number; blank means "use suggested"
+  Active     what the model uses
+
+Forecast, year t = 1..10 from the LTM date:
+  revenue      Growth method: yr 1 growth, yrs 2-5 growth, then a straight fade to terminal
+               growth by yr 10.  TAM method: TAM x (1+TAM growth)^t x market share, with share
+               moving straight from today's to your yr-10 target.
+  op. margin   from yr-1 margin to target margin by the year you choose, flat after
+  tax rate     yrs 1-5 effective rate, then fades to the marginal rate by yr 10
+  reinvestment change in revenue / sales-to-capital (yrs 1-5 and 6-10 ratios)
+  FCFF         NOPAT - reinvestment;  invested capital rolls forward by reinvestment
+  terminal     revenue grows at g; reinvestment = NOPAT x g / terminal ROIC
+Discounting at WACC (CAPM cost of equity, after-tax cost of debt, market-value weights).
+
+Residual income cross-check (same forecast, discounted at the cost of equity):
+  net income   NOPAT - after-tax interest on today's debt
+  book equity  grows by each year's reinvestment (debt held flat, so equity funds it)
+  RI           net income - cost of equity x beginning book equity
+  value        today's book equity + PV of RI + PV of terminal RI / (ke - g)
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass, field
+from datetime import date
+
+from ..edgar.statements import StatementSet
+
+# driver key -> (label, kind) ; kind: "%", "x", "$", "yr", "text"
+DRIVERS = {
+    "method": ("Revenue method (Growth / TAM)", "text"),
+    "growth_y1": ("Yr 1 revenue growth", "%"),
+    "growth_y2_5": ("Yrs 2-5 revenue growth", "%"),
+    "tam": ("Current TAM ($mm)", "$"),
+    "tam_growth": ("TAM growth (CAGR)", "%"),
+    "target_share": ("Target market share (yr 10)", "%"),
+    "margin_y1": ("Yr 1 operating margin", "%"),
+    "margin_target": ("Target operating margin", "%"),
+    "margin_year": ("Year target margin is reached", "yr"),
+    "tax_y1_5": ("Effective tax rate (yrs 1-5)", "%"),
+    "sc_y1_5": ("Sales-to-capital (yrs 1-5)", "x"),
+    "sc_y6_10": ("Sales-to-capital (yrs 6-10)", "x"),
+    "terminal_growth": ("Terminal growth", "%"),
+    "terminal_roic": ("Terminal ROIC", "%"),
+}
+CAPITAL = {
+    "rfr": ("Risk-free rate (10Y UST)", "%"),
+    "erp": ("Equity risk premium", "%"),
+    "beta": ("Levered beta", "x"),
+    "extra_premium": ("Add'l premium (size / country)", "%"),
+    "cost_of_debt": ("Pre-tax cost of debt", "%"),
+    "marginal_tax": ("Marginal tax rate", "%"),
+}
+
+
+@dataclass
+class ModelAssumptions:
+    price: float | None = None
+    rfr: float = 0.05
+    erp: float = 0.055
+    beta: float | None = None             # None: use the 5y beta vs the S&P 500 when known
+    extra_premium: float = 0.0
+    cost_of_debt: float = 0.06
+    marginal_tax: float = 0.21
+    overrides: dict = field(default_factory=dict)   # driver key -> value (blank = suggested)
+    note: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "ModelAssumptions":
+        return cls(**{k: d[k] for k in cls.__dataclass_fields__ if k in d})
+
+
+@dataclass
+class Driver:
+    key: str
+    label: str
+    kind: str
+    suggested: object
+    override: object
+    active: object
+    why: str = ""
+
+
+@dataclass
+class ModelResult:
+    drivers: list[Driver]
+    capital: dict            # rfr, erp, beta, beta_source, ke, kd_after, weight_debt, wacc
+    history: list[dict]      # per historical period: label, revenue, growth, margin, ebit, tax_rate, nopat, ic, sc, reinvest, fcff, roic
+    forecast: list[dict]     # per year 1..10 then terminal
+    valuation: dict
+    ri: dict
+    notes: list[str]
+
+
+HIST_KEYS = ("Revenue", "EBIT", "PretaxIncome", "IncomeTax", "NetIncome", "DA", "Capex", "TotalDebt",
+             "Equity", "DilutedShares", "Assets")
+
+
+def _hist(st: StatementSet) -> list[dict]:
+    rows = []
+    prev = None
+    for p in st.periods:
+        v = {k: st.value(k, p.label) for k in HIST_KEYS}
+        cash = (st.value("Cash", p.label) or 0) + (st.value("STInvestments", p.label) or 0)
+        rev, ebit = v["Revenue"], v["EBIT"]
+        r = {"label": p.label, "kind": p.kind, "end": p.end.date(), "revenue": rev, "ebit": ebit, "cash": cash,
+             "debt": v["TotalDebt"] or 0.0, "equity": v["Equity"], "shares": v["DilutedShares"],
+             "net_income": v["NetIncome"], "assets": v["Assets"]}
+        r["margin"] = ebit / rev if rev and ebit is not None else None
+        r["tax_rate"] = (v["IncomeTax"] / v["PretaxIncome"]) if v["PretaxIncome"] and v["IncomeTax"] is not None else None
+        r["nopat"] = ebit * (1 - (r["tax_rate"] or 0)) if ebit is not None and rev else None
+        r["ic"] = (r["debt"] + v["Equity"] - cash) if v["Equity"] is not None and rev else None
+        r["sc"] = rev / r["ic"] if rev and r["ic"] else None
+        r["growth"] = (rev / prev["revenue"] - 1) if prev and prev["revenue"] and rev else None
+        r["reinvest"] = (r["ic"] - prev["ic"]) if prev and prev.get("ic") is not None and r["ic"] is not None else None
+        r["fcff"] = (r["nopat"] - r["reinvest"]) if r["nopat"] is not None and r["reinvest"] is not None else None
+        r["roic"] = (r["nopat"] / prev["ic"]) if prev and prev.get("ic") and r["nopat"] is not None else None
+        rows.append(r)
+        prev = r
+    return rows
+
+
+def _active(over, sugg):
+    return sugg if over is None or over == "" else over
+
+
+def compute(st: StatementSet, a: ModelAssumptions, beta_hint: float | None = None,
+            years: int = 10) -> ModelResult:
+    notes: list[str] = []
+    hist = _hist(st)
+    ltm = next((h for h in hist if h["kind"] == "LTM"), hist[-1])
+    fys = [h for h in hist if h["kind"] == "FY"]
+    last_fy = fys[-1]
+    o = a.overrides or {}
+
+    # ----- cost of capital -----
+    beta = a.beta if a.beta is not None else beta_hint
+    beta_src = "your input" if a.beta is not None else ("5y monthly vs S&P 500" if beta_hint is not None else "none")
+    if beta is None:
+        beta = 1.0
+        beta_src = "default 1.0 (no price history)"
+    ke = a.rfr + beta * a.erp + a.extra_premium
+    kd = a.cost_of_debt * (1 - a.marginal_tax)
+    shares = ltm["shares"]
+    mcap = a.price * shares if a.price and shares else None
+    wd = ltm["debt"] / (ltm["debt"] + mcap) if mcap else 0.0
+    wacc = ke * (1 - wd) + kd * wd
+    capital = {"rfr": a.rfr, "erp": a.erp, "beta": beta, "beta_source": beta_src, "extra_premium": a.extra_premium,
+               "cost_of_debt": a.cost_of_debt, "marginal_tax": a.marginal_tax, "ke": ke, "kd_after": kd,
+               "weight_debt": wd, "wacc": wacc, "market_cap": mcap}
+
+    # ----- suggestions (as in the template) -----
+    months = max(round((ltm["end"] - last_fy["end"]).days / 30.4375), 0) if ltm is not last_fy else 0
+    if months <= 0 or not ltm["revenue"] or not last_fy["revenue"] or ltm["revenue"] == last_fy["revenue"]:
+        s_g1 = last_fy["growth"]
+    else:
+        s_g1 = (ltm["revenue"] / last_fy["revenue"]) ** (12 / months) - 1
+    g_term = _active(o.get("terminal_growth"), 0.03)
+    g1 = _active(o.get("growth_y1"), s_g1)
+    s_g25 = (g1 + g_term) / 2 if g1 is not None else None
+    s_m1 = ltm["margin"]
+    recent_m = [h["margin"] for h in fys[-3:] if h["margin"] is not None]
+    s_mt = max(ltm["margin"], sum(recent_m) / len(recent_m)) if recent_m and ltm["margin"] is not None else ltm["margin"]
+    s_tax = a.marginal_tax if ltm["tax_rate"] is None else max(0.0, min(ltm["tax_rate"], a.marginal_tax))
+    sc_hist = [h["sc"] for h in hist[-6:] if h["sc"] is not None and h["ic"] and h["ic"] > 0]
+    s_sc = sum(sc_hist) / len(sc_hist) if sc_hist else None
+    sc15 = _active(o.get("sc_y1_5"), s_sc)
+
+    spec = [
+        ("method", "growth", "Growth unless you have a TAM view"),
+        ("growth_y1", s_g1, "LTM vs last FY, annualized"),
+        ("growth_y2_5", s_g25, "halfway between yr-1 and terminal growth"),
+        ("tam", None, "your estimate"),
+        ("tam_growth", None, "your estimate"),
+        ("target_share", None, "your estimate"),
+        ("margin_y1", s_m1, "LTM operating margin"),
+        ("margin_target", s_mt, "higher of LTM and the last 3 FY average"),
+        ("margin_year", 5, "default"),
+        ("tax_y1_5", s_tax, "LTM effective rate, capped at the marginal rate"),
+        ("sc_y1_5", s_sc, "average of the last 6 periods (revenue / invested capital)"),
+        ("sc_y6_10", sc15, "same as yrs 1-5"),
+        ("terminal_growth", 0.03, "default; keep at or below long-run nominal GDP"),
+        ("terminal_roic", 0.40, "default; a moat says how far above WACC this can stay"),
+    ]
+    drivers, act = [], {}
+    for key, sugg, why in spec:
+        label, kind = DRIVERS[key]
+        ov = o.get(key)
+        act[key] = _active(ov, sugg)
+        drivers.append(Driver(key, label, kind, sugg, ov, act[key], why))
+    method = str(act["method"] or "growth").lower()
+
+    # ----- forecast -----
+    T = years
+    tam_ok = method == "tam" and act["tam"] and act["target_share"] is not None and act["tam_growth"] is not None
+    if method == "tam" and not tam_ok:
+        notes.append("TAM method needs current TAM, TAM growth and target share; using the Growth method.")
+    cur_share = (ltm["revenue"] / (act["tam"] * 1e6)) if tam_ok else None
+    fc, prev_rev, prev_ic = [], ltm["revenue"], ltm["ic"]
+    df = 1.0
+    for t in range(1, T + 1):
+        if tam_ok:
+            tam_t = act["tam"] * 1e6 * (1 + act["tam_growth"]) ** t
+            share = cur_share + (act["target_share"] - cur_share) * t / T
+            rev = tam_t * share
+            g = rev / prev_rev - 1
+        else:
+            g = act["growth_y1"] if t == 1 else act["growth_y2_5"] if t <= 5 else \
+                act["growth_y2_5"] - (act["growth_y2_5"] - g_term) * (t - 5) / 5
+            rev = prev_rev * (1 + g)
+        my = int(act["margin_year"] or 5)
+        m = act["margin_target"] if t >= my else act["margin_y1"] + (act["margin_target"] - act["margin_y1"]) * (t - 1) / max(my - 1, 1)
+        tax = act["tax_y1_5"] if t <= 5 else act["tax_y1_5"] + (a.marginal_tax - act["tax_y1_5"]) * (t - 5) / 5
+        ebit = rev * m
+        nopat = ebit * (1 - tax)
+        sc = act["sc_y1_5"] if t <= 5 else act["sc_y6_10"]
+        reinv = (rev - prev_rev) / sc if sc else 0.0
+        fcff = nopat - reinv
+        ic = (prev_ic or 0) + reinv
+        roic = nopat / prev_ic if prev_ic else None
+        df = df / (1 + wacc)
+        fc.append({"t": t, "label": f"Yr {t}", "end": _add_years(ltm["end"], t), "revenue": rev, "growth": g,
+                   "margin": m, "ebit": ebit, "tax_rate": tax, "nopat": nopat, "sc": sc, "reinvest": reinv,
+                   "fcff": fcff, "ic": ic, "roic": roic, "df": df, "pv": fcff * df})
+        prev_rev, prev_ic = rev, ic
+    # terminal year
+    rev_T = prev_rev * (1 + g_term)
+    ebit_T = rev_T * act["margin_target"]
+    nopat_T = ebit_T * (1 - a.marginal_tax)
+    reinv_T = nopat_T * g_term / act["terminal_roic"] if act["terminal_roic"] else 0.0
+    fcff_T = nopat_T - reinv_T
+    fc.append({"t": None, "label": "Terminal", "end": None, "revenue": rev_T, "growth": g_term,
+               "margin": act["margin_target"], "ebit": ebit_T, "tax_rate": a.marginal_tax, "nopat": nopat_T,
+               "sc": None, "reinvest": reinv_T, "fcff": fcff_T, "ic": None, "roic": act["terminal_roic"],
+               "df": None, "pv": None})
+
+    # ----- valuation -----
+    ok = wacc > g_term
+    pv_fcff = sum(r["pv"] for r in fc[:-1])
+    tv = fcff_T / (wacc - g_term) if ok else math.nan
+    pv_tv = tv * df
+    ev = pv_fcff + pv_tv
+    equity = ev - ltm["debt"] + ltm["cash"]
+    vps = equity / shares if shares else None
+    val = {"pv_fcff": pv_fcff, "tv": tv, "pv_tv": pv_tv, "ev": ev, "debt": ltm["debt"], "cash": ltm["cash"],
+           "equity": equity, "shares": shares, "value_per_share": vps, "price": a.price,
+           "upside": (vps / a.price - 1) if vps and a.price else None,
+           "tv_pct_ev": pv_tv / ev if ev else None,
+           "ev_ltm_rev": ev / ltm["revenue"] if ltm["revenue"] else None,
+           "ev_ltm_ebit": ev / ltm["ebit"] if ltm["ebit"] else None,
+           "wacc_gt_g": ok, "ltm_label": ltm["label"],
+           "rev_cagr_10": (fc[T - 1]["revenue"] / ltm["revenue"]) ** (1 / T) - 1 if ltm["revenue"] else None}
+    if not ok:
+        notes.append("WACC is at or below terminal growth: the terminal value is meaningless.")
+
+    # ----- residual income cross-check -----
+    ri = {"value_per_share": None, "rows": [], "bv0": ltm["equity"], "ke": ke}
+    if ltm["equity"] and ltm["equity"] > 0 and ke > g_term:
+        ati = ltm["debt"] * kd
+        bv, dfe, pv_sum = ltm["equity"], 1.0, 0.0
+        for r in fc[:-1]:
+            ni = r["nopat"] - ati
+            ri_t = ni - ke * bv
+            dfe /= (1 + ke)
+            pv_sum += ri_t * dfe
+            ri["rows"].append({"label": r["label"], "net_income": ni, "bv_begin": bv, "roe": ni / bv if bv else None,
+                               "ri": ri_t, "pv": ri_t * dfe})
+            bv += r["reinvest"]
+        ni_T = nopat_T - ati
+        ri_T = ni_T - ke * bv
+        tv_ri = ri_T / (ke - g_term)
+        val_eq = ltm["equity"] + pv_sum + tv_ri * dfe
+        ri.update(pv_ri=pv_sum, tv=tv_ri, pv_tv=tv_ri * dfe, equity=val_eq,
+                  value_per_share=val_eq / shares if shares else None)
+    else:
+        notes.append("Residual income cross-check needs positive book equity and ke above terminal growth.")
+    return ModelResult(drivers, capital, hist, fc, val, ri, notes)
+
+
+def _add_years(d: date, n: int) -> date:
+    try:
+        return d.replace(year=d.year + n)
+    except ValueError:  # Feb 29
+        return d.replace(year=d.year + n, day=28)

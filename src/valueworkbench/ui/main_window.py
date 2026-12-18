@@ -28,6 +28,8 @@ from . import theme
 from .buffett_page import BuffettPage
 from .overview_page import OverviewPage
 from .segments_page import SegmentsPage
+from .model_page import ModelPage
+from .moat_page import MoatPage
 from .watchlist import Watchlist, status as target_status
 from .panels import LAYOUT_VERSION, PanelPage, layout_settings
 
@@ -35,8 +37,8 @@ KEY_ROLE = Qt.UserRole
 STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
 # Tabs follow the order of the analysis: orient, judge the business, find what matters,
 # then value it, then write down the decision. Financials and Theoretical Loss are reference.
-FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", False), ("WHERE TO CARE", False), ("CRITICAL FACTORS", False),
-             ("BUFFETT STYLE", True), ("MODEL", False), ("JOURNAL", False),
+FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", True), ("WHERE TO CARE", False), ("CRITICAL FACTORS", False),
+             ("BUFFETT STYLE", True), ("MODEL", True), ("JOURNAL", False),
              ("FINANCIALS", True), ("THEORETICAL LOSS", False)]
 
 
@@ -205,9 +207,16 @@ class MainWindow(QMainWindow):
         self.buffett = BuffettPage()
         self.buffett.changed.connect(self._save_buffett)
         self.buffett.fetch_price.connect(self._fetch_price)
+        self.buffett.versions.save_requested.connect(lambda note: self._save_version("buffett", note))
+        self.buffett.versions.open_requested.connect(lambda body: self._open_version("buffett", body))
         self.segments = SegmentsPage()
+        self.moat = MoatPage()
+        self.model = ModelPage()
+        self.model.changed.connect(lambda body: self._save_analysis("model", body))
+        self.model.versions.save_requested.connect(lambda note: self._save_version("model", note))
+        self.model.versions.open_requested.connect(lambda body: self._open_version("model", body))
         built = {"OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
-                 "FINANCIALS": body}
+                 "MODEL": self.model, "MOAT": self.moat, "FINANCIALS": body}
         for name, _ in FUNCTIONS:
             page = built.get(name)
             if page is None:
@@ -564,9 +573,54 @@ class MainWindow(QMainWindow):
         if md and md.price and self.buffett.a.price is None:
             from ..prices import Quote
             self.buffett.set_price(Quote(md.price, md.fetched_at, "Yahoo Finance"))
+        from .. import market as _m
+        self.model.set_market(md.price if md else None, _m.five_year_beta(md))
+        self._refresh_moat()
         self._show_target_status()
         self.watch.reload()
         self.statusBar().showMessage("Market data updated." if md else "Market data unavailable (offline?).")
+
+    def _save_analysis(self, analysis: str, body: dict):
+        if self.data:
+            self.store.save_assumptions(self.data.cik, analysis, body)
+            self._refresh_versions(analysis)
+            self._refresh_moat()
+
+    def _refresh_moat(self):
+        if not self.data:
+            return
+        from ..analysis import fundamentals
+        roic = fundamentals.oe_roic(self.data.statements, self.buffett.result)
+        by_period = dict(roic.get("roic_fy") or {})
+        ltm = next((p.label for p in self.data.statements.periods if p.kind == "LTM"), None)
+        if ltm and roic.get("ltm") is not None:
+            by_period[ltm] = roic["ltm"]
+        self.moat.set_data(self.data.statements, self.model.result, by_period)
+
+    def _refresh_versions(self, analysis: str):
+        page = {"model": self.model, "buffett": self.buffett}[analysis]
+        page.set_versions(self.store.versions(self.data.cik, analysis))
+
+    def _save_version(self, analysis: str, note: str):
+        if not self.data:
+            return
+        page = {"model": self.model, "buffett": self.buffett}[analysis]
+        self.store.save_version(self.data.cik, analysis, page.body(), note)
+        self._refresh_versions(analysis)
+        self.statusBar().showMessage("Version saved.")
+
+    def _open_version(self, analysis: str, body: dict):
+        if not self.data:
+            return
+        body = {k: v for k, v in body.items() if not k.startswith("_")}
+        self.store.save_assumptions(self.data.cik, analysis, body)
+        if analysis == "model":
+            self.model.set_data(self.data.statements, body)
+        else:
+            self.buffett.set_data(self.data.statements, body)
+            self.overview.set_buffett(self.buffett.result)
+        self._refresh_versions(analysis)
+        self.statusBar().showMessage("Opened the selected version; your previous state is still in the history.")
 
     def _queue_notes(self, text: str):
         self._pending_notes = text
@@ -583,7 +637,11 @@ class MainWindow(QMainWindow):
         self.populate_filed()
         self.buffett.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "buffett"))
         self.overview.set_buffett(self.buffett.result)
+        self.buffett.set_versions(self.store.versions(self.data.cik, "buffett"))
         self.segments.set_data(self.data.segments, self.data.statements)
+        self.model.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "model"))
+        self.model.set_versions(self.store.versions(self.data.cik, "model"))
+        self._refresh_moat()
 
     def _switch_page(self, index: int):
         if index < self.pages.count():
@@ -596,6 +654,8 @@ class MainWindow(QMainWindow):
         if self.data:
             self.store.save_assumptions(self.data.cik, "buffett", body)
             self.overview.set_buffett(self.buffett.result)
+            self._refresh_versions("buffett")
+            self._refresh_moat()
 
     def _fetch_price(self):
         if not self.data:

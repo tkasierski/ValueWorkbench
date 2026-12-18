@@ -63,6 +63,18 @@ def test_window_populates(env, monkeypatch):
     assert [win.tabs.tabText(i) for i in range(win.tabs.count())][:6] == \
         ["OVERVIEW", "SEGMENTS", "MOAT", "WHERE TO CARE", "CRITICAL FACTORS", "BUFFETT STYLE"]
     assert win.watch.table.rowCount() == 1 and win.watch.table.item(0, 0).text() == "ROL"
+    # model: an override saves per company; a named version can be reopened
+    assert win.model.result is not None
+    win.model.a.overrides["growth_y1"] = 0.07
+    win.model.recompute(save=True)
+    assert store.load_assumptions("0000084839", "model")["overrides"]["growth_y1"] == 0.07
+    win._save_version("model", "base case")
+    win.model.a.overrides["growth_y1"] = 0.02
+    win.model.recompute(save=True)
+    saved = [b for k, _, b in store.versions("0000084839", "model") if k == "saved"][0]
+    win._open_version("model", saved)
+    assert win.model.a.overrides["growth_y1"] == 0.07
+    assert win.moat.table.rowCount() > 0
     win.t_buy.setValue(10.0)
     win._save_targets()
     assert store.load_assumptions("0000084839", "targets")["buy_target"] == 10.0
