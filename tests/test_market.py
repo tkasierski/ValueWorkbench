@@ -74,7 +74,7 @@ def test_targets_status():
 
 
 def test_multiples_rol(tmp_path, monkeypatch, rol_payload):
-    from tests.test_workspace_ui import FakeClient
+    from test_workspace_ui import FakeClient
     from valueworkbench.config import Settings
     from valueworkbench.store import Store
 
@@ -119,7 +119,7 @@ def test_market_cache_roundtrip(tmp_path, monkeypatch):
 
 
 def test_five_year_average_multiples(tmp_path, monkeypatch, rol_payload):
-    from tests.test_workspace_ui import FakeClient
+    from test_workspace_ui import FakeClient
     from valueworkbench.config import Settings
     from valueworkbench.store import Store
 

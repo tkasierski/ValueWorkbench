@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_workspace_ui import FakeClient
+from test_workspace_ui import FakeClient
 from valueworkbench.analysis import dcf
 from valueworkbench.config import Settings
 from valueworkbench.store import Store
