@@ -20,8 +20,9 @@ class VersionsPanel(QWidget):
     save_requested = Signal(str)     # note
     open_requested = Signal(dict)    # body
 
-    def __init__(self, value_label: str = "Value / sh"):
+    def __init__(self, value_label: str = "Value / sh", value_fmt: str = "${:,.2f}", show_price: bool = True):
         super().__init__()
+        self.value_fmt, self.show_price = value_fmt, show_price
         self.setStyleSheet("background: transparent;")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -56,7 +57,8 @@ class VersionsPanel(QWidget):
             v, p = res.get("value_per_share"), res.get("price")
             cells = [when[:16].replace("T", " "),
                      body.get("_version_note", "") if kind == "saved" else "auto (last of the day)",
-                     f"${v:,.2f}" if v else "", f"${p:,.2f}" if p else ""]
+                     self.value_fmt.format(v) if v is not None else "",
+                     f"${p:,.2f}" if p and self.show_price else ""]
             for j, text in enumerate(cells):
                 it = QTableWidgetItem(text)
                 if j != 1:

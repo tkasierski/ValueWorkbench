@@ -218,6 +218,9 @@ class MainWindow(QMainWindow):
         self.buffett.versions.open_requested.connect(lambda body: self._open_version("buffett", body))
         self.segments = SegmentsPage()
         self.moat = MoatPage()
+        self.moat.changed.connect(self._save_moat)
+        self.moat.versions.save_requested.connect(lambda note: self._save_version("moat", note))
+        self.moat.versions.open_requested.connect(lambda body: self._open_version("moat", body))
         self.model = ModelPage()
         self.model.changed.connect(lambda body: self._save_analysis("model", body))
         self.model.versions.save_requested.connect(lambda note: self._save_version("model", note))
@@ -649,6 +652,22 @@ class MainWindow(QMainWindow):
             peers.append(other)   # the other subject is itself a peer of this one
         self.comps.set_peers(peers)
 
+    def _save_moat(self, body: dict):
+        if self.data:
+            self.store.save_assumptions(self.data.cik, "moat", body)
+            self._refresh_versions("moat")
+
+    def _moat_others(self) -> list[float]:
+        out = []
+        for cik, _t, _n, _u in self.store.companies():
+            if self.data and cik == self.data.cik:
+                continue
+            b = self.store.load_assumptions(cik, "moat") or {}
+            v = (b.get("_result") or {}).get("value_per_share")
+            if v is not None:
+                out.append(v)
+        return out
+
     def _ke(self):
         res = self.model.result
         return res.capital.get("ke") if res else None
@@ -665,13 +684,15 @@ class MainWindow(QMainWindow):
         self.factors.set_sizing(self.wtc.result, segs)
 
     def _refresh_versions(self, analysis: str):
-        page = {"model": self.model, "buffett": self.buffett, "where_to_care": self.wtc}[analysis]
+        page = {"model": self.model, "buffett": self.buffett, "where_to_care": self.wtc,
+                "moat": self.moat}[analysis]
         page.set_versions(self.store.versions(self.data.cik, analysis))
 
     def _save_version(self, analysis: str, note: str):
         if not self.data:
             return
-        page = {"model": self.model, "buffett": self.buffett, "where_to_care": self.wtc}[analysis]
+        page = {"model": self.model, "buffett": self.buffett, "where_to_care": self.wtc,
+                "moat": self.moat}[analysis]
         self.store.save_version(self.data.cik, analysis, page.body(), note)
         self._refresh_versions(analysis)
         self.statusBar().showMessage("Version saved.")
@@ -681,7 +702,9 @@ class MainWindow(QMainWindow):
             return
         body = {k: v for k, v in body.items() if not k.startswith("_")}
         self.store.save_assumptions(self.data.cik, analysis, body)
-        if analysis == "where_to_care":
+        if analysis == "moat":
+            self.moat.set_card(body, self._moat_others())
+        elif analysis == "where_to_care":
             self.wtc.set_data(self.data.statements, body, self.data.segments, self._ke())
             self._refresh_factor_sizing()
         elif analysis == "model":
@@ -713,6 +736,8 @@ class MainWindow(QMainWindow):
         self.model.set_versions(self.store.versions(self.data.cik, "model"))
         self._refresh_moat()
         self.summary.set_data(self.data.statements, self.data.profile)
+        self.moat.set_card(self.store.load_assumptions(self.data.cik, "moat"), self._moat_others())
+        self.moat.set_versions(self.store.versions(self.data.cik, "moat"))
         self.wtc.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "where_to_care"),
                           self.data.segments, self._ke())
         self.wtc.set_versions(self.store.versions(self.data.cik, "where_to_care"))

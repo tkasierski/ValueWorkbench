@@ -75,7 +75,7 @@ def test_window_populates(env, monkeypatch):
     win._open_version("model", saved)
     assert win.model.a.overrides["growth_y1"] == 0.07
     assert win.moat.table.rowCount() > 0
-    assert "fiscal years" in win.moat.verdict.text()
+    assert "fiscal years" in win.moat.hit.text()
     # new tabs render without market data
     assert win.ratios.r_table.rowCount() > 0 and win.ratios.s_table.rowCount() > 0
     assert win.summary.m_table.rowCount() > 0
