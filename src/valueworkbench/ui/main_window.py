@@ -38,6 +38,7 @@ from .management_page import ManagementPage
 from .documents_page import DocumentsPage
 from .factors_page import FactorsPage
 from .news_page import NewsPage
+from .journal_page import JournalPage
 from .ownership_page import OwnershipPage
 from .reverse_dcf_page import ReverseDcfPage
 from ..analysis.reverse_dcf import RdcfInputs
@@ -50,7 +51,7 @@ STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
 # then value it, then write down the decision. Financials and Theoretical Loss are reference.
 FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", True), ("MANAGEMENT", True), ("OWNERSHIP", True), ("WHERE TO CARE", True), ("CRITICAL FACTORS", True),
              ("BUFFETT STYLE", True), ("MODEL", True), ("REVERSE DCF", True), ("RATIOS", True), ("COMPS", True), ("SUMMARY", True), ("DOCUMENTS", True), ("NEWS", True),
-             ("JOURNAL", False),
+             ("JOURNAL", True),
              ("FINANCIALS", True), ("THEORETICAL LOSS", False)]
 
 
@@ -250,7 +251,7 @@ class MainWindow(QMainWindow):
         from ..news import NewsClient
         self.news = NewsPage(self.store, NewsClient())
         self.news.changed.connect(lambda body: self._save_analysis("news", body))
-        self.news.journal.connect(lambda text: self.store.add_note(self.data.cik, "journal", text) if self.data else None)
+        self.news.journal.connect(self._add_journal_entry)
         self.rdcf = ReverseDcfPage()
         self.rdcf.changed.connect(lambda body: self._save_analysis("reverse_dcf", body))
         self._md = None
@@ -258,7 +259,11 @@ class MainWindow(QMainWindow):
         self.own = OwnershipPage(OwnershipClient(self.settings.sec_user_agent or "ValueWorkbench user@example.com"))
         self.own.watch_changed.connect(lambda ciks: self.store.save_assumptions("_global", "watched_managers",
                                                                                 {"ciks": ciks}))
-        built = {"OWNERSHIP": self.own, "REVERSE DCF": self.rdcf, "NEWS": self.news, "DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
+        self.journal = JournalPage()
+        self.journal.changed.connect(lambda body: self._save_analysis("journal", body))
+        self.journal.entry_added.connect(self._add_journal_entry)
+        self.journal.flags_changed.connect(self._journal_flags)
+        built = {"JOURNAL": self.journal, "OWNERSHIP": self.own, "REVERSE DCF": self.rdcf, "NEWS": self.news, "DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
                  "MODEL": self.model, "MOAT": self.moat, "RATIOS": self.ratios, "COMPS": self.comps,
                  "SUMMARY": self.summary, "FINANCIALS": body}
         for name, _ in FUNCTIONS:
@@ -630,13 +635,78 @@ class MainWindow(QMainWindow):
         self.ratios.set_market(md)
         self.comps.subject_md = md
         self.comps.set_subject_market(md.price if md else None, _m.five_year_beta(md))
+        self._refresh_journal_metrics()
         self._show_target_status()
         self.watch.reload()
         self.statusBar().showMessage("Market data updated." if md else "Market data unavailable (offline?).")
 
+    def _add_journal_entry(self, text: str):
+        if self.data:
+            self.store.add_note(self.data.cik, "journal", text)
+            self.journal.set_entries(self.store.notes(self.data.cik, "journal"))
+
+    def _journal_flags(self, n: int):
+        i = [name for name, _ in FUNCTIONS].index("JOURNAL")
+        self.tabs.setTabText(i, f"JOURNAL ⚑{n}" if n else "JOURNAL")
+        if n:
+            self.statusBar().showMessage(f"{n} kill criteri{'on' if n == 1 else 'a'} tripped: see the Journal tab.")
+
+    def _journal_metrics(self) -> dict:
+        """Numbers the kill criteria can be tied to. Missing ones stay None (shown as NO DATA)."""
+        if not self.data:
+            return {}
+        from ..analysis import fundamentals, scores
+        st, md = self.data.statements, self.market
+        m: dict = {}
+        price = md.price if md else None
+        m["price"] = price
+        t = self.store.load_assumptions(self.data.cik, "targets") or {}
+        if price and t.get("buy_target"):
+            m["price_vs_buy"] = price / t["buy_target"]
+        if price and t.get("price_target"):
+            m["price_vs_target"] = price / t["price_target"]
+        res = self.model.result
+        if res:
+            fys = [h for h in res.history if h["kind"] == "FY"]
+            ltm = next((h for h in res.history if h["kind"] == "LTM"), None)
+            m["rev_growth_fy"] = fys[-1]["growth"] if fys else None
+            if ltm:
+                m["op_margin_ltm"] = ltm["margin"]
+                da = st.value("DA", ltm["label"])
+                ebitda = (ltm["ebit"] or 0) + (da or 0) if ltm["ebit"] is not None else None
+                if ebitda and ebitda > 0:
+                    m["net_debt_ebitda"] = ((ltm["debt"] or 0) - (ltm["cash"] or 0)) / ebitda
+        try:
+            m["roic_ltm"] = fundamentals.oe_roic(st, self.buffett.result).get("ltm")
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            sic = (self.data.profile or {}).get("sic")
+            z = [r for r in scores.altman(st, sic, scores.market_caps(st, md)) if r.get("z") is not None]
+            m["altman_z"] = z[-1]["z"] if z else None
+            b = [r for r in scores.beneish(st) if r.get("m") is not None]
+            m["beneish_m"] = b[-1]["m"] if b else None
+        except Exception:  # noqa: BLE001
+            pass
+        s = self.own.summary
+        if s and (s["buy_value_12m"] or s["sell_value_12m"]):
+            m["insider_net_sell"] = s["sell_value_12m"] - s["buy_value_12m"]
+        mo = (self.store.load_assumptions(self.data.cik, "moat") or {}).get("_result") or {}
+        m["moat_score"] = mo.get("value_per_share")
+        sol = self.rdcf.sol
+        if sol and sol.get("value") is not None and self.rdcf.inputs.target == "H":
+            m["implied_cap"] = sol["value"]
+        return m
+
+    def _refresh_journal_metrics(self):
+        if self.data:
+            self.journal.set_metrics(self._journal_metrics())
+
     def _save_analysis(self, analysis: str, body: dict):
         if self.data:
             self.store.save_assumptions(self.data.cik, analysis, body)
+            if analysis != "journal":
+                self._refresh_journal_metrics()
             if analysis in ("model", "buffett"):
                 self._refresh_versions(analysis)
                 self._refresh_moat()
@@ -779,6 +849,8 @@ class MainWindow(QMainWindow):
                           self.data.segments, self._ke())
         self.wtc.set_versions(self.store.versions(self.data.cik, "where_to_care"))
         self.factors.set_data(self.store.load_assumptions(self.data.cik, "factors"))
+        self.journal.set_data(self.store.load_assumptions(self.data.cik, "journal"),
+                              self.store.notes(self.data.cik, "journal"))
         self.own.set_company(self.data.cik, self.data.ticker, self.data.name, self.data.filings,
                              (self.store.load_assumptions("_global", "watched_managers") or {}).get("ciks", []))
         self.news.set_company(self.data.cik, self.data.ticker, self.data.name, self.data.filings,
@@ -788,10 +860,13 @@ class MainWindow(QMainWindow):
         self.comps.set_companies(self._peer_sources())
         self.comps.set_subject(self.data.ticker or self.data.cik, self.data.statements,
                                self.store.load_assumptions(self.data.cik, "comps"))
+        self._refresh_journal_metrics()
 
     def _switch_page(self, index: int):
         if index < self.pages.count():
             self.pages.setCurrentIndex(index)
+        if 0 <= index < len(FUNCTIONS) and FUNCTIONS[index][0] == "JOURNAL":
+            self._refresh_journal_metrics()
         on_fin = FUNCTIONS[index][0] == "FINANCIALS" if 0 <= index < len(FUNCTIONS) else False
         for b in self.fin_buttons:
             b.setVisible(on_fin)
