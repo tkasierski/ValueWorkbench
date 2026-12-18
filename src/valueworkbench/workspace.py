@@ -29,6 +29,7 @@ class CompanyData:
     checks: list[Check] | None = None
     segments: pd.DataFrame | None = None    # segment / product / geography facts from 10-Ks
     profile: dict | None = None             # SEC submissions profile: sic, sicDescription, ...
+    filings: list | None = None             # recent filings index (form, filed, items, url), newest first
 
 
 def apply_overrides(statements: StatementSet, overrides: dict) -> None:
@@ -91,9 +92,10 @@ def load_company(ticker_or_cik: str, settings: Settings, store: Store, refresh: 
     rebuild(data, settings, store)
     data.segments = store.segment_rows(cik)
     try:
+        data.filings = client.filings(cik, max_age_days=0 if refresh else 0.5)
         data.profile = client.profile(cik)
     except Exception:
-        data.profile = None
+        data.profile = data.profile or None
     return data
 
 

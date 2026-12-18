@@ -162,9 +162,15 @@ CASH_FLOW = [
         ]),
     ]),
     L("Capex", "Capital expenditures", ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"]),
-    L("Acquisitions", "Cash acquisitions", ["PaymentsToAcquireBusinessesNetOfCashAcquired"]),
+    L("Acquisitions", "Cash acquisitions", ["PaymentsToAcquireBusinessesNetOfCashAcquired",
+                                           "PaymentsToAcquireBusinessesNetOfCashAcquiredAndPurchasesOfIntangibleAndOtherAssets",
+                                           "PaymentsToAcquireBusinessesGross"]),
     L("Dividends", "Dividends paid", ["PaymentsOfDividendsCommonStock", "PaymentsOfDividends"]),
-    L("Buybacks", "Share repurchases", ["PaymentsForRepurchaseOfCommonStock"]),
+    L("Buybacks", "Share repurchases", ["PaymentsForRepurchaseOfCommonStock"], children=[
+        L("SharesRepurchased", "Shares repurchased (count)", ["StockRepurchasedDuringPeriodShares",
+                                                               "TreasuryStockSharesAcquired",
+                                                               "StockRepurchasedAndRetiredDuringPeriodShares"], unit="shares"),
+    ]),
 ]
 
 DERIVED = [

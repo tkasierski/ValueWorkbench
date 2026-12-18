@@ -127,3 +127,29 @@ class EdgarClient:
                                         "category", "exchanges")}
         path.write_text(json.dumps(prof), encoding="utf-8")
         return prof
+
+    def filings(self, cik: str | int, max_age_days: float = 0.5) -> list[dict]:
+        """Recent filings (about the last 1,000) from SEC submissions, newest first:
+        form, filed, report, accn, items (8-K item codes), doc (primary document), desc, url, index."""
+        cik = normalize_cik(cik)
+        path = self.cache_dir / f"CIK{cik}.filings.json"
+        if path.exists() and (time.time() - path.stat().st_mtime) < max_age_days * 86400:
+            return json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(self._get(SUBMISSIONS_URL.format(cik=cik)))
+        prof = {k: raw.get(k) for k in ("sic", "sicDescription", "fiscalYearEnd", "stateOfIncorporation",
+                                        "category", "exchanges")}
+        (self.cache_dir / f"CIK{cik}.profile.json").write_text(json.dumps(prof), encoding="utf-8")
+        r = raw.get("filings", {}).get("recent", {})
+        out = []
+        n = len(r.get("form", []))
+        cik_int = int(cik)
+        for i in range(n):
+            accn = r["accessionNumber"][i]
+            folder = f"https://www.sec.gov/Archives/edgar/data/{cik_int}/{accn.replace('-', '')}"
+            doc = r.get("primaryDocument", [""] * n)[i]
+            out.append({"form": r["form"][i], "filed": r["filingDate"][i], "report": r.get("reportDate", [""] * n)[i],
+                        "accn": accn, "items": r.get("items", [""] * n)[i] or "", "doc": doc,
+                        "desc": r.get("primaryDocDescription", [""] * n)[i] or "",
+                        "url": f"{folder}/{doc}" if doc else f"{folder}/", "index": f"{folder}/{accn}-index.htm"})
+        path.write_text(json.dumps(out), encoding="utf-8")
+        return out

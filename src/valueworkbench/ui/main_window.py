@@ -34,6 +34,7 @@ from .ratios_page import RatiosPage
 from .comps_page import CompsPage
 from .summary_page import SummaryPage
 from .where_to_care_page import WhereToCarePage
+from .management_page import ManagementPage
 from .factors_page import FactorsPage
 from .watchlist import Watchlist, status as target_status
 from .panels import LAYOUT_VERSION, PanelPage, layout_settings
@@ -42,7 +43,7 @@ KEY_ROLE = Qt.UserRole
 STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
 # Tabs follow the order of the analysis: orient, judge the business, find what matters,
 # then value it, then write down the decision. Financials and Theoretical Loss are reference.
-FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", True), ("WHERE TO CARE", True), ("CRITICAL FACTORS", True),
+FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", True), ("MANAGEMENT", True), ("WHERE TO CARE", True), ("CRITICAL FACTORS", True),
              ("BUFFETT STYLE", True), ("MODEL", True), ("RATIOS", True), ("COMPS", True), ("SUMMARY", True),
              ("JOURNAL", False),
              ("FINANCIALS", True), ("THEORETICAL LOSS", False)]
@@ -236,7 +237,9 @@ class MainWindow(QMainWindow):
         self.wtc.versions.open_requested.connect(lambda body: self._open_version("where_to_care", body))
         self.factors = FactorsPage()
         self.factors.changed.connect(lambda body: self._save_analysis("factors", body))
-        built = {"WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
+        self.mgmt = ManagementPage()
+        self.mgmt.changed.connect(lambda body: self._save_analysis("management", body))
+        built = {"MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
                  "MODEL": self.model, "MOAT": self.moat, "RATIOS": self.ratios, "COMPS": self.comps,
                  "SUMMARY": self.summary, "FINANCIALS": body}
         for name, _ in FUNCTIONS:
@@ -600,6 +603,7 @@ class MainWindow(QMainWindow):
         self.model.set_market(md.price if md else None, _m.five_year_beta(md))
         self._refresh_moat()
         self.summary.set_market(md)
+        self.mgmt.set_market(md)
         self.wtc.set_market(md, self._ke())
         self._refresh_factor_sizing()
         self.ratios.set_market(md)
@@ -738,6 +742,9 @@ class MainWindow(QMainWindow):
         self.summary.set_data(self.data.statements, self.data.profile)
         self.moat.set_card(self.store.load_assumptions(self.data.cik, "moat"), self._moat_others())
         self.moat.set_versions(self.store.versions(self.data.cik, "moat"))
+        self.mgmt.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "management"),
+                           self.buffett.result, self.data.filings,
+                           self.model.result.history if self.model.result else [])
         self.wtc.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "where_to_care"),
                           self.data.segments, self._ke())
         self.wtc.set_versions(self.store.versions(self.data.cik, "where_to_care"))
@@ -760,6 +767,8 @@ class MainWindow(QMainWindow):
             self.store.save_assumptions(self.data.cik, "buffett", body)
             self.overview.set_buffett(self.buffett.result)
             self._refresh_versions("buffett")
+            self.mgmt.buffett = self.buffett.result
+            self.mgmt.render()
             self._refresh_moat()
 
     def _fetch_price(self):
