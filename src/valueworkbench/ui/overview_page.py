@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import market
+from ..analysis import fundamentals
 from . import theme
 from .buffett_page import card
 from .panels import PanelPage, layout_settings
@@ -132,8 +133,8 @@ class OverviewPage(PanelPage):
         self.cap.setStyleSheet(f"color: {theme.MUTED}; background: transparent;")
         self.cap.setWordWrap(True)
         mcl.addWidget(self.cap)
-        self.mult = QTableWidget(0, 2)
-        self.mult.setHorizontalHeaderLabels(["LTM", "NTM"])
+        self.mult = QTableWidget(0, 3)
+        self.mult.setHorizontalHeaderLabels(["LTM", "5Y avg", "NTM"])
         self._table(self.mult)
         mcl.addWidget(self.mult)
         self.mult_note = QLabel("")
@@ -141,8 +142,21 @@ class OverviewPage(PanelPage):
         self.mult_note.setStyleSheet(f"color: {theme.FAINT}; background: transparent;")
         mcl.addWidget(self.mult_note)
         mcl.addStretch()
-        mc.setMinimumWidth(330)
-        p_mult = self.add_panel("multiples", "MULTIPLES", mc, right_of=p_what)
+        mc.setMinimumWidth(440)
+        p_mult = self.add_panel("multiples", "MULTIPLES & RETURNS ON CAPITAL", mc, right_of=p_what)
+
+        fc, fcl = card()
+        self.fund = QTableWidget(0, 4)
+        self.fund.setHorizontalHeaderLabels(["LTM", "YoY", "3Y CAGR", "5Y CAGR"])
+        self._table(self.fund)
+        fcl.addWidget(self.fund)
+        self.fund_note = QLabel("$mm except per share. Growth compares fiscal years (latest FY vs 1, 3, 5 years "
+                                "earlier); blank where the base is negative.")
+        self.fund_note.setWordWrap(True)
+        self.fund_note.setStyleSheet(f"color: {theme.FAINT}; background: transparent;")
+        fcl.addWidget(self.fund_note)
+        fcl.addStretch()
+        self._fund_card = fc
 
         # performance chart + risk
         pc, pcl = card()
@@ -191,11 +205,13 @@ class OverviewPage(PanelPage):
         b.clicked.connect(self.refresh_market.emit)
         rcl.addWidget(b)
         rcl.addStretch()
-        self.add_panel("words", "IN YOUR WORDS", self._words, below=p_what)
+        p_fund = self.add_panel("fundamentals", "FUNDAMENTALS & GROWTH", self._fund_card, below=p_what)
+        self.add_panel("words", "IN YOUR WORDS", self._words, below=p_fund)
         self.add_panel("risk", "RISK & RETURN", rc, below=p_chart)
-        self.resizeDocks([p_what, p_mult, p_chart], [480, 360, 560], Qt.Horizontal)
+        self.resizeDocks([p_what, p_mult, p_chart], [470, 450, 520], Qt.Horizontal)
 
         self.st = None
+        self.buffett = None
         self.md: market.MarketData | None = None
         self._loading = False
         self.finish_layout()
@@ -234,6 +250,10 @@ class OverviewPage(PanelPage):
         self.summary.setPlainText("Loading market data…")
         self.tags.setText("")
         self.src.setText("")
+        self.render()
+
+    def set_buffett(self, result):
+        self.buffett = result
         self.render()
 
     def set_market(self, md: market.MarketData | None):
@@ -279,8 +299,14 @@ class OverviewPage(PanelPage):
             return
         md = self.md
         price = md.price if md else None
-        m = market.multiples(self.st, price, md)
-        self._fill(self.mult, [r[0] for r in m["rows"]], [[mult(r[1], r[3]), mult(r[2], r[3])] for r in m["rows"]])
+        roic = fundamentals.oe_roic(self.st, self.buffett)
+        m = market.multiples(self.st, price, md, roic=roic)
+        self._fill(self.mult, [r[0] for r in m["rows"]],
+                   [[mult(r[1], r[4]), mult(r[2], r[4]), mult(r[3], r[4])] for r in m["rows"]])
+        for i in range(self.mult.rowCount()):
+            it = self.mult.item(i, 1)
+            if it:
+                it.setForeground(QColor(theme.MUTED))
         cap = []
         if price:
             cap.append(f"Price ${price:,.2f}")
@@ -296,7 +322,16 @@ class OverviewPage(PanelPage):
                      f"{f' ({n} analysts)' if n else ''}, Yahoo Finance.")
         elif md:
             note += " NTM: no consensus estimates available."
-        self.mult_note.setText(note + " n/m = negative denominator.")
+        if m["avg_years"]:
+            note += (f" 5Y avg = average of the multiple at each of the last {m['avg_years']} fiscal year-ends "
+                     f"(price that day, that year's figures).")
+        self.mult_note.setText(note + " n/m = negative denominator. ROIC = (owner earnings + after-tax interest) / "
+                               "(equity + debt - cash); owner earnings per your Buffett Style assumptions.")
+        g = fundamentals.growth_table(self.st)
+        money = lambda r, v: "" if v is None else (f"${v:,.2f}" if r["per_share"] else
+                                                     (f"({abs(v) / 1e6:,.0f})" if v < 0 else f"{v / 1e6:,.0f}"))
+        self._fill(self.fund, [r["label"] for r in g],
+                   [[money(r, r["ltm"]), pct(r["yoy"]), pct(r["cagr3"]), pct(r["cagr5"])] for r in g])
         self.render_performance()
 
     def render_performance(self):

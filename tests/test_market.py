@@ -88,7 +88,7 @@ def test_multiples_rol(tmp_path, monkeypatch, rol_payload):
                            current_fy=market.Estimate(revenue=4.0e9, eps=1.10),
                            next_fy=market.Estimate(revenue=4.4e9, eps=1.25), current_fy_end="2026-12-31")
     m = market.multiples(st, 50.0, md, today=date(2026, 12, 18))
-    rows = {r[0]: r for r in m["rows"]}
+    rows = {r[0]: (r[0], r[1], r[3], r[4]) for r in m["rows"]}
     mcap = 50.0 * v("DilutedShares")
     ev = mcap + (v("TotalDebt") or 0) - (v("Cash") or 0) - (v("STInvestments") or 0)
     assert m["ltm_label"] == ltm
@@ -116,3 +116,31 @@ def test_market_cache_roundtrip(tmp_path, monkeypatch):
     assert back.price == 1.0 and back.current_fy.eps == 2
     monkeypatch.setenv("VALUEWORKBENCH_OFFLINE", "1")
     assert market.load("X") is None
+
+
+def test_five_year_average_multiples(tmp_path, monkeypatch, rol_payload):
+    from tests.test_workspace_ui import FakeClient
+    from valueworkbench.config import Settings
+    from valueworkbench.store import Store
+
+    monkeypatch.setenv("VALUEWORKBENCH_HOME", str(tmp_path))
+    monkeypatch.setenv("VALUEWORKBENCH_OFFLINE", "1")
+    st = load_company("ROL", Settings(sec_user_agent="T t@example.com"), Store(tmp_path / "w.db"),
+                      client=FakeClient(rol_payload), filings_fetcher=False).statements
+    fys = [p for p in st.periods if p.kind == "FY"][-5:]
+    raw = {p.end.date().isoformat(): 40.0 + i for i, p in enumerate(fys)}
+    md = market.MarketData(ticker="ROL", fetched_at="x", price=50.0, raw_daily=raw)
+    m = market.multiples(st, 50.0, md)
+    rows = {r[0]: r for r in m["rows"]}
+    pes = [(40.0 + i) * st.value("DilutedShares", p.label) / st.value("NetIncome", p.label) for i, p in enumerate(fys)]
+    assert m["avg_years"] == 5
+    assert rows["P/E"][2] == pytest.approx(sum(pes) / 5)
+
+
+def test_price_at_split_basis():
+    md = market.MarketData(ticker="X", fetched_at="x", raw_daily={"2020-12-31": 50.0}, splits={"2022-06-01": 4.0})
+    # shares reported pre-split (100 vs 400 today): price must be the as-traded 200
+    assert market.price_at(md, date(2020, 12, 31), 100, 400) == pytest.approx(200.0)
+    # shares already restated for the split: keep the split-adjusted 50
+    assert market.price_at(md, date(2020, 12, 31), 400, 410) == pytest.approx(50.0)
+    assert market.price_at(md, date(2019, 1, 1)) is None

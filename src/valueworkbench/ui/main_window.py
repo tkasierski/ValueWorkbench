@@ -579,6 +579,7 @@ class MainWindow(QMainWindow):
         self.populate_checks()
         self.populate_filed()
         self.buffett.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "buffett"))
+        self.overview.set_buffett(self.buffett.result)
 
     def _switch_page(self, index: int):
         if index < self.pages.count():
@@ -590,6 +591,7 @@ class MainWindow(QMainWindow):
     def _save_buffett(self, body: dict):
         if self.data:
             self.store.save_assumptions(self.data.cik, "buffett", body)
+            self.overview.set_buffett(self.buffett.result)
 
     def _fetch_price(self):
         if not self.data:

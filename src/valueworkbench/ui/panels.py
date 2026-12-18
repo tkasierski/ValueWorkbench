@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QDockWidget, QLabel, QMainWindow, QWidget
 from ..config import data_dir
 from . import theme
 
-LAYOUT_VERSION = 1
+LAYOUT_VERSION = 2   # bump when a page's default panels change, so old saved layouts are dropped
 
 
 def layout_settings() -> QSettings:

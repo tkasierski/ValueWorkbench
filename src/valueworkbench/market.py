@@ -54,6 +54,8 @@ class MarketData:
     daily: dict[str, float] = field(default_factory=dict)          # date -> total-return close (10y)
     bench_daily: dict[str, float] = field(default_factory=dict)
     small_daily: dict[str, float] = field(default_factory=dict)
+    raw_daily: dict[str, float] = field(default_factory=dict)      # split-adjusted, not dividend-adjusted
+    splits: dict[str, float] = field(default_factory=dict)         # date -> split ratio
     errors: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -92,38 +94,103 @@ def _ratio(num, den):
     return num / den
 
 
-def multiples(st, price: float | None, md: MarketData | None = None, today: date | None = None) -> dict:
-    """LTM multiples from our SEC statements + price; NTM from Yahoo consensus.
-
-    Returns {"rows": [(label, ltm, ntm, kind)], "market_cap", "ev", "ntm_weight"}.
-    kind is "x" for multiples and "%" for yields.
-    """
-    ltm = next((p.label for p in st.periods if p.kind == "LTM"), st.periods[-1].label if st.periods else None)
-    v = (lambda k: st.value(k, ltm)) if ltm else (lambda k: None)
+def _period_multiples(v, price, oe=None, roic=None) -> dict:
+    """Trailing multiples for one period, given a value getter and the share price then."""
     shares = v("DilutedShares") or v("SharesOutstanding")
     mcap = price * shares if price and shares else None
-    debt, cash, sti = v("TotalDebt"), v("Cash"), v("STInvestments")
-    ev = mcap + (debt or 0) - (cash or 0) - (sti or 0) if mcap is not None else None
+    ev = mcap + (v("TotalDebt") or 0) - (v("Cash") or 0) - (v("STInvestments") or 0) if mcap is not None else None
     ebit, da = v("EBIT"), v("DA")
     ebitda = ebit + da if ebit is not None and da is not None else None
+    return {
+        "P/E": _ratio(mcap, v("NetIncome")),
+        "EV / Sales": _ratio(ev, v("Revenue")),
+        "EV / EBITDA": _ratio(ev, ebitda),
+        "EV / EBIT": _ratio(ev, ebit),
+        "P / FCF": _ratio(mcap, v("FCF")),
+        "P / Book": _ratio(mcap, v("Equity")),
+        "Earnings yield (EBIT / EV)": _ratio(ebit, ev),
+        "FCF yield": _ratio(v("FCF"), mcap),
+        "Owner earnings yield": _ratio(oe, mcap),
+        "ROIC, owner earnings": roic,
+        "_mcap": mcap, "_ev": ev,
+    }
+
+
+def price_at(md: MarketData | None, when: date, shares: float | None = None,
+             latest_shares: float | None = None) -> float | None:
+    """As-traded close on or before `when`, on the same share basis as `shares`.
+
+    Yahoo's history is split-adjusted. Filings report shares as of the time, but later
+    10-Ks restate prior years for splits, so we check which basis the reported share
+    count is on (closer to today's count = already restated) and match the price to it.
+    """
+    if not md or not md.raw_daily:
+        return None
+    key = when.isoformat()
+    days = [d for d in md.raw_daily if d <= key]
+    if not days:
+        return None
+    d = max(days)
+    if (date.fromisoformat(key) - date.fromisoformat(d)).days > 10:
+        return None
+    px = md.raw_daily[d]
+    factor = 1.0
+    for sd, ratio in md.splits.items():
+        if sd > d and ratio:
+            factor *= ratio
+    if factor != 1.0 and shares and latest_shares:
+        restated = abs(math.log(shares / latest_shares)) < abs(math.log(shares * factor / latest_shares))
+        if not restated:
+            px *= factor
+    return px
+
+
+def multiples(st, price: float | None, md: MarketData | None = None, today: date | None = None,
+              roic: dict | None = None, years: int = 5) -> dict:
+    """LTM multiples from SEC statements + price; NTM from Yahoo consensus; and the average
+    of each trailing multiple at the last `years` fiscal year-ends (price at each FY end).
+
+    Returns {"rows": [(label, ltm, avg, ntm, kind)], "market_cap", "ev", "ntm_weight", "avg_years"}.
+    kind is "x" for multiples and "%" for yields. Averages skip years with a negative or
+    missing denominator, and say how many years they use.
+    """
+    roic = roic or {}
+    ltm = next((p.label for p in st.periods if p.kind == "LTM"), st.periods[-1].label if st.periods else None)
+    getter = lambda period: (lambda k: st.value(k, period)) if period else (lambda k: None)
+    cur = _period_multiples(getter(ltm), price, roic.get("norm_oe"), roic.get("ltm"))
+
+    latest_sh = getter(ltm)("DilutedShares")
+    hist = []
+    for p in [p for p in st.periods if p.kind == "FY"][-years:]:
+        v = getter(p.label)
+        px = price_at(md, p.end.date(), v("DilutedShares"), latest_sh)
+        if px:
+            hist.append(_period_multiples(v, px, roic.get("oe_fy", {}).get(p.label),
+                                          roic.get("roic_fy", {}).get(p.label)))
+
+    def avg(name):
+        vals = [h[name] for h in hist if h[name] is not None and not math.isnan(h[name])]
+        return (sum(vals) / len(vals), len(vals)) if vals else (None, 0)
 
     w = ntm_weight(md.current_fy_end, today) if md else None
     n_rev = ntm(md.current_fy.revenue, md.next_fy.revenue, w) if md else None
     n_eps = ntm(md.current_fy.eps, md.next_fy.eps, w) if md else None
-    rev = v("Revenue")
-
-    rows = [
-        ("P/E", _ratio(mcap, v("NetIncome")), _ratio(price, n_eps), "x"),
-        ("EV / Sales", _ratio(ev, rev), _ratio(ev, n_rev), "x"),
-        ("EV / EBITDA", _ratio(ev, ebitda), None, "x"),
-        ("EV / EBIT", _ratio(ev, ebit), None, "x"),
-        ("P / FCF", _ratio(mcap, v("FCF")), None, "x"),
-        ("P / Book", _ratio(mcap, v("Equity")), None, "x"),
-        ("Earnings yield (EBIT / EV)", _ratio(ebit, ev), None, "%"),
-        ("FCF yield", _ratio(v("FCF"), mcap), None, "%"),
-        ("Sales growth (NTM vs LTM)", None, (n_rev / rev - 1) if n_rev and rev else None, "%"),
-    ]
-    return {"rows": rows, "market_cap": mcap, "ev": ev, "ntm_weight": w, "ltm_label": ltm}
+    rev = getter(ltm)("Revenue")
+    ntm_col = {"P/E": _ratio(price, n_eps), "EV / Sales": _ratio(cur["_ev"], n_rev)}
+    kinds = {"Earnings yield (EBIT / EV)": "%", "FCF yield": "%", "Owner earnings yield": "%",
+             "ROIC, owner earnings": "%"}
+    rows, counts = [], []
+    for name, val in cur.items():
+        if name.startswith("_"):
+            continue
+        a, n = avg(name)
+        counts.append(n)
+        label = name + (" (normalized)" if name in ("Owner earnings yield",) else "")
+        rows.append((label, val, a, ntm_col.get(name), kinds.get(name, "x")))
+    rows.append(("ROIC, owner earnings (normalized)", roic.get("normalized"), None, None, "%"))
+    rows.append(("Sales growth (NTM vs LTM)", None, None, (n_rev / rev - 1) if n_rev and rev else None, "%"))
+    return {"rows": rows, "market_cap": cur["_mcap"], "ev": cur["_ev"], "ntm_weight": w, "ltm_label": ltm,
+            "avg_years": max(counts) if counts else 0}
 
 
 PERIODS = {"1M": 1, "3M": 3, "6M": 6, "YTD": None, "1Y": 12, "3Y": 36, "5Y": 60, "10Y": 120}
@@ -151,10 +218,10 @@ def returns(closes: dict[str, float], freq: str, start: date | None) -> dict[str
     s = pd.Series(closes, dtype=float)
     s.index = pd.to_datetime(s.index)
     s = s.sort_index().dropna()
-    if freq == "W":
-        s = s.resample("W-FRI").last().dropna()
-    elif freq == "M":
-        s = s.resample("ME").last().dropna()
+    last_day = s.index[-1]
+    if freq in ("W", "M"):
+        s = s.resample("W-FRI" if freq == "W" else "ME").last().dropna()
+        s.index = s.index[:-1].append(pd.DatetimeIndex([last_day]))   # partial period: label it with the real date
     if start is not None:
         # keep the last close on/before start as the base, so the first return starts at `start`
         base = s[s.index <= pd.Timestamp(start)]
@@ -337,6 +404,11 @@ def fetch(ticker: str, cik: str | None = None) -> MarketData:
         md.daily = _daily_closes(yf, sym)
         md.bench_daily = _daily_closes(yf, BENCHMARK)
         md.small_daily = _daily_closes(yf, SMALL_CAP)
+        raw = t.history(period="10y", interval="1d", auto_adjust=False)
+        if raw is not None and not raw.empty:
+            md.raw_daily = {i.date().isoformat(): round(float(x), 4) for i, x in raw["Close"].dropna().items()}
+            if "Stock Splits" in raw.columns:
+                md.splits = {i.date().isoformat(): float(x) for i, x in raw["Stock Splits"].items() if x}
     except Exception as exc:
         md.errors.append(f"returns: {exc}")
     if cik:
@@ -381,7 +453,7 @@ def load(ticker: str, refresh: bool = False, cik: str | None = None) -> MarketDa
             cached = MarketData.from_dict(json.loads(path.read_text()))
         except Exception:
             cached = None
-    if cached and not refresh and cached.daily and cached.small_daily:
+    if cached and not refresh and cached.daily and cached.small_daily and cached.raw_daily:
         age = datetime.now(timezone.utc) - datetime.fromisoformat(cached.fetched_at)
         if age.total_seconds() < CACHE_HOURS * 3600:
             return cached
