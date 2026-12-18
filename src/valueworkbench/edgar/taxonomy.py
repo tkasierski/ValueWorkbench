@@ -148,6 +148,17 @@ CASH_FLOW = [
         L("ChgInventory", "(Increase) decrease in inventory", ["IncreaseDecreaseInInventories"],
           note="Filed as the increase; a positive number used cash."),
         L("ChgPayables", "Increase (decrease) in payables", ["IncreaseDecreaseInAccountsPayable"]),
+        L("ChgOtherAssets", "(Increase) decrease in other operating assets", [
+            "IncreaseDecreaseInPrepaidDeferredExpenseAndOtherAssets", "IncreaseDecreaseInOtherOperatingAssets",
+            "IncreaseDecreaseInOtherCurrentAssets",
+        ], note="Filed as the increase; a positive number used cash."),
+        L("ChgAccrued", "Increase (decrease) in accrued & other liabilities", [
+            "IncreaseDecreaseInAccruedLiabilities", "IncreaseDecreaseInOtherOperatingLiabilities",
+            "IncreaseDecreaseInOtherCurrentLiabilities", "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+        ]),
+        L("ChgDeferredRevenue", "Increase (decrease) in deferred revenue", [
+            "IncreaseDecreaseInContractWithCustomerLiability", "IncreaseDecreaseInDeferredRevenue",
+        ]),
     ]),
     L("Capex", "Capital expenditures", ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"]),
     L("Acquisitions", "Cash acquisitions", ["PaymentsToAcquireBusinessesNetOfCashAcquired"]),
@@ -160,6 +171,10 @@ DERIVED = [
       formula=[(1, "CurrentDebt"), (1, "ShortTermBorrowings"), (1, "LTDebt")],
       note="Current debt + short-term borrowings + long-term debt (+ operating leases if enabled in Settings)."),
     L("FCF", "Free cash flow (CFO - capex)", formula=[(1, "CFO"), (-1, "Capex")], required=["CFO", "Capex"]),
+    L("WCCashEffect", "Cash effect of working-capital changes",
+      formula=[(-1, "ChgReceivables"), (-1, "ChgInventory"), (1, "ChgPayables"), (-1, "ChgOtherAssets"),
+               (1, "ChgAccrued"), (1, "ChgDeferredRevenue")],
+      note="Positive = working capital released cash. Uses the mapped change lines only; check vs the filing."),
     L("TotalCapex", "Total capex incl. acquisitions", formula=[(1, "Capex"), (1, "Acquisitions")], required=["Capex"],
       note="Starting point for maintenance capex = total capex - growth capex."),
 ]

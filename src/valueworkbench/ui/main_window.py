@@ -13,7 +13,7 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, QThread, Qt, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QHBoxLayout,
+    QStackedWidget, QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QHBoxLayout,
     QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QSpinBox, QTabBar, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
@@ -25,10 +25,11 @@ from ..edgar.checks import summarize
 from ..store import Store
 from ..workspace import CompanyData, load_company, rebuild
 from . import theme
+from .buffett_page import BuffettPage
 
 KEY_ROLE = Qt.UserRole
 STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
-FUNCTIONS = [("FINANCIALS", True), ("BUFFETT STYLE", False), ("THEORETICAL LOSS", False),
+FUNCTIONS = [("FINANCIALS", True), ("BUFFETT STYLE", True), ("THEORETICAL LOSS", False),
              ("WHERE TO CARE", False), ("MOAT", False), ("CRITICAL FACTORS", False), ("JOURNAL", False)]
 
 
@@ -149,7 +150,14 @@ class MainWindow(QMainWindow):
         bl = QVBoxLayout(body)
         bl.setContentsMargins(14, 6, 6, 10)
         bl.addWidget(self.tree)
-        outer.addWidget(body, 1)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(body)
+        self.buffett = BuffettPage()
+        self.buffett.changed.connect(self._save_buffett)
+        self.buffett.fetch_price.connect(self._fetch_price)
+        self.pages.addWidget(self.buffett)
+        self.tabs.currentChanged.connect(self._switch_page)
+        outer.addWidget(self.pages, 1)
         self.setCentralWidget(central)
 
         self._source_dock()
@@ -324,6 +332,24 @@ class MainWindow(QMainWindow):
         self.populate()
         self.populate_checks()
         self.populate_filed()
+        self.buffett.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "buffett"))
+
+    def _switch_page(self, index: int):
+        if index < self.pages.count():
+            self.pages.setCurrentIndex(index)
+
+    def _save_buffett(self, body: dict):
+        if self.data:
+            self.store.save_assumptions(self.data.cik, "buffett", body)
+
+    def _fetch_price(self):
+        if not self.data:
+            return
+        from ..prices import latest_price
+        self.statusBar().showMessage("Fetching price…")
+        q = latest_price(self.data.ticker or "")
+        self.buffett.set_price(q)
+        self.statusBar().showMessage("Price updated." if q else "Price fetch failed; type a price in.")
 
     # ----- statement tree -----
     def populate(self):

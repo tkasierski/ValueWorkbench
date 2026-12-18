@@ -60,6 +60,13 @@ CREATE TABLE IF NOT EXISTS tag_map (
     note TEXT,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS assumptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cik TEXT NOT NULL,
+    analysis TEXT NOT NULL,     -- e.g. 'buffett'
+    body TEXT NOT NULL,         -- JSON; every save is kept, latest wins
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     cik TEXT NOT NULL,
@@ -173,6 +180,22 @@ class Store:
             else:
                 out[concept] = key
         return out
+
+    # ----- analysis assumptions (history kept) -----
+    def save_assumptions(self, cik: str, analysis: str, body: dict):
+        import json
+        last = self.load_assumptions(cik, analysis)
+        if last == body:
+            return
+        self.db.execute("INSERT INTO assumptions (cik, analysis, body, created_at) VALUES (?,?,?,?)",
+                        (cik, analysis, json.dumps(body, sort_keys=True), _now()))
+        self.db.commit()
+
+    def load_assumptions(self, cik: str, analysis: str) -> dict | None:
+        import json
+        row = self.db.execute("SELECT body FROM assumptions WHERE cik=? AND analysis=? ORDER BY id DESC LIMIT 1",
+                              (cik, analysis)).fetchone()
+        return json.loads(row[0]) if row else None
 
     def add_note(self, cik: str, topic: str, body: str):
         self.db.execute("INSERT INTO notes (cik, topic, body, created_at) VALUES (?,?,?,?)", (cik, topic, body, _now()))

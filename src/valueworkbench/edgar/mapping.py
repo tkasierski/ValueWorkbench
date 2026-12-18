@@ -50,6 +50,8 @@ STANDARD_TO_KEY = {
     "ChangeInReceivables": "ChgReceivables",
     "ChangeInInventory": "ChgInventory",
     "ChangeInPayables": "ChgPayables",
+    "ChangeInDeferredRevenue": "ChgDeferredRevenue",
+    "ChangeInAccruedLiabilities": "ChgAccrued",
     "CapitalExpenses": "Capex",
     "AcquisitionsNet": "Acquisitions",
     "CommonDividendsPaid": "Dividends",
