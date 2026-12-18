@@ -37,6 +37,7 @@ from .where_to_care_page import WhereToCarePage
 from .management_page import ManagementPage
 from .documents_page import DocumentsPage
 from .factors_page import FactorsPage
+from .news_page import NewsPage
 from .watchlist import Watchlist, status as target_status
 from .panels import LAYOUT_VERSION, PanelPage, layout_settings
 
@@ -45,7 +46,7 @@ STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
 # Tabs follow the order of the analysis: orient, judge the business, find what matters,
 # then value it, then write down the decision. Financials and Theoretical Loss are reference.
 FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", True), ("MANAGEMENT", True), ("WHERE TO CARE", True), ("CRITICAL FACTORS", True),
-             ("BUFFETT STYLE", True), ("MODEL", True), ("RATIOS", True), ("COMPS", True), ("SUMMARY", True), ("DOCUMENTS", True),
+             ("BUFFETT STYLE", True), ("MODEL", True), ("RATIOS", True), ("COMPS", True), ("SUMMARY", True), ("DOCUMENTS", True), ("NEWS", True),
              ("JOURNAL", False),
              ("FINANCIALS", True), ("THEORETICAL LOSS", False)]
 
@@ -243,7 +244,11 @@ class MainWindow(QMainWindow):
         from ..library import SecDocs
         self.docs = DocumentsPage(self.store, SecDocs(self.settings.sec_user_agent or "ValueWorkbench user@example.com"))
         self.docs.changed.connect(lambda body: self._save_analysis("documents", body))
-        built = {"DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
+        from ..news import NewsClient
+        self.news = NewsPage(self.store, NewsClient())
+        self.news.changed.connect(lambda body: self._save_analysis("news", body))
+        self.news.journal.connect(lambda text: self.store.add_note(self.data.cik, "journal", text) if self.data else None)
+        built = {"NEWS": self.news, "DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
                  "MODEL": self.model, "MOAT": self.moat, "RATIOS": self.ratios, "COMPS": self.comps,
                  "SUMMARY": self.summary, "FINANCIALS": body}
         for name, _ in FUNCTIONS:
@@ -626,6 +631,9 @@ class MainWindow(QMainWindow):
             if analysis == "model":
                 self.wtc.set_ke(self._ke())
                 self._refresh_factor_sizing()
+            if analysis == "factors":
+                self.news.set_context(self.factors.items, self.factors.active, self.factors.revenue,
+                                      self.factors.segments)
 
     def _refresh_moat(self):
         if not self.data:
@@ -690,6 +698,7 @@ class MainWindow(QMainWindow):
         from ..analysis.where_to_care import segment_revenue
         segs = segment_revenue(self.data.segments, self.data.statements) if self.data else []
         self.factors.set_sizing(self.wtc.result, segs)
+        self.news.set_context(self.factors.items, self.factors.active, self.factors.revenue, self.factors.segments)
 
     def _refresh_versions(self, analysis: str):
         page = {"model": self.model, "buffett": self.buffett, "where_to_care": self.wtc,
@@ -754,6 +763,8 @@ class MainWindow(QMainWindow):
                           self.data.segments, self._ke())
         self.wtc.set_versions(self.store.versions(self.data.cik, "where_to_care"))
         self.factors.set_data(self.store.load_assumptions(self.data.cik, "factors"))
+        self.news.set_company(self.data.cik, self.data.ticker, self.data.name, self.data.filings,
+                              self.store.load_assumptions(self.data.cik, "news"))
         self._refresh_factor_sizing()
         self.comps.subject_md = None
         self.comps.set_companies(self._peer_sources())

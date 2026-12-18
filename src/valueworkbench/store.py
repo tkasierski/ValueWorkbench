@@ -85,6 +85,15 @@ CREATE TABLE IF NOT EXISTS documents (
     text TEXT,                  -- extracted text, for search
     added_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS news_items (
+    cik TEXT NOT NULL,
+    key TEXT NOT NULL,          -- dedupe key (normalised headline, or the 8-K URL)
+    body TEXT NOT NULL,         -- JSON: title, url, date, sources, summary, kind, items
+    override TEXT,              -- JSON: his zone / size / unit / factor / verdict
+    threshold REAL,             -- materiality in force when he last edited it
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (cik, key)
+);
 CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     cik TEXT NOT NULL,
@@ -303,3 +312,33 @@ class Store:
 
     def has_document_source(self, cik: str, source: str) -> bool:
         return self.db.execute("SELECT 1 FROM documents WHERE cik = ? AND source = ?", (cik, source)).fetchone() is not None
+
+    # ----- news -----
+    def save_news(self, cik: str, items: list[dict]):
+        import json
+        for it in items:
+            self.db.execute(
+                "INSERT INTO news_items (cik, key, body, fetched_at) VALUES (?,?,?,?) "
+                "ON CONFLICT(cik, key) DO UPDATE SET body = excluded.body",
+                (cik, it["key"], json.dumps(it), _now()))
+        self.db.commit()
+
+    def news(self, cik: str) -> tuple[list[dict], dict]:
+        """(items newest first, {key: override})."""
+        import json
+        rows = self.db.execute("SELECT body, override, threshold FROM news_items WHERE cik = ?", (cik,)).fetchall()
+        items, ovs = [], {}
+        for body, ov, thr in rows:
+            it = json.loads(body)
+            items.append(it)
+            if ov:
+                ovs[it["key"]] = dict(json.loads(ov), threshold=thr)
+        items.sort(key=lambda x: x.get("date") or "", reverse=True)
+        return items, ovs
+
+    def set_news_override(self, cik: str, key: str, override: dict | None, threshold: float | None):
+        import json
+        ov = {k: v for k, v in (override or {}).items() if k != "threshold"}
+        self.db.execute("UPDATE news_items SET override = ?, threshold = ? WHERE cik = ? AND key = ?",
+                        (json.dumps(ov) if ov else None, threshold, cik, key))
+        self.db.commit()
