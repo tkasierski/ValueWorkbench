@@ -33,6 +33,8 @@ from .moat_page import MoatPage
 from .ratios_page import RatiosPage
 from .comps_page import CompsPage
 from .summary_page import SummaryPage
+from .where_to_care_page import WhereToCarePage
+from .factors_page import FactorsPage
 from .watchlist import Watchlist, status as target_status
 from .panels import LAYOUT_VERSION, PanelPage, layout_settings
 
@@ -40,7 +42,7 @@ KEY_ROLE = Qt.UserRole
 STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
 # Tabs follow the order of the analysis: orient, judge the business, find what matters,
 # then value it, then write down the decision. Financials and Theoretical Loss are reference.
-FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", True), ("WHERE TO CARE", False), ("CRITICAL FACTORS", False),
+FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", True), ("WHERE TO CARE", True), ("CRITICAL FACTORS", True),
              ("BUFFETT STYLE", True), ("MODEL", True), ("RATIOS", True), ("COMPS", True), ("SUMMARY", True),
              ("JOURNAL", False),
              ("FINANCIALS", True), ("THEORETICAL LOSS", False)]
@@ -225,7 +227,13 @@ class MainWindow(QMainWindow):
         self.comps = CompsPage(self._load_peer)
         self.comps.changed.connect(lambda body: self._save_analysis("comps", body))
         self.comps.copy_requested.connect(self._copy_peers)
-        built = {"OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
+        self.wtc = WhereToCarePage()
+        self.wtc.changed.connect(self._save_wtc)
+        self.wtc.versions.save_requested.connect(lambda note: self._save_version("where_to_care", note))
+        self.wtc.versions.open_requested.connect(lambda body: self._open_version("where_to_care", body))
+        self.factors = FactorsPage()
+        self.factors.changed.connect(lambda body: self._save_analysis("factors", body))
+        built = {"WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
                  "MODEL": self.model, "MOAT": self.moat, "RATIOS": self.ratios, "COMPS": self.comps,
                  "SUMMARY": self.summary, "FINANCIALS": body}
         for name, _ in FUNCTIONS:
@@ -589,6 +597,8 @@ class MainWindow(QMainWindow):
         self.model.set_market(md.price if md else None, _m.five_year_beta(md))
         self._refresh_moat()
         self.summary.set_market(md)
+        self.wtc.set_market(md, self._ke())
+        self._refresh_factor_sizing()
         self.ratios.set_market(md)
         self.comps.subject_md = md
         self.comps.set_subject_market(md.price if md else None, _m.five_year_beta(md))
@@ -602,6 +612,9 @@ class MainWindow(QMainWindow):
             if analysis in ("model", "buffett"):
                 self._refresh_versions(analysis)
                 self._refresh_moat()
+            if analysis == "model":
+                self.wtc.set_ke(self._ke())
+                self._refresh_factor_sizing()
 
     def _refresh_moat(self):
         if not self.data:
@@ -636,14 +649,29 @@ class MainWindow(QMainWindow):
             peers.append(other)   # the other subject is itself a peer of this one
         self.comps.set_peers(peers)
 
+    def _ke(self):
+        res = self.model.result
+        return res.capital.get("ke") if res else None
+
+    def _save_wtc(self, body: dict):
+        if self.data:
+            self.store.save_assumptions(self.data.cik, "where_to_care", body)
+            self._refresh_versions("where_to_care")
+            self._refresh_factor_sizing()
+
+    def _refresh_factor_sizing(self):
+        from ..analysis.where_to_care import segment_revenue
+        segs = segment_revenue(self.data.segments, self.data.statements) if self.data else []
+        self.factors.set_sizing(self.wtc.result, segs)
+
     def _refresh_versions(self, analysis: str):
-        page = {"model": self.model, "buffett": self.buffett}[analysis]
+        page = {"model": self.model, "buffett": self.buffett, "where_to_care": self.wtc}[analysis]
         page.set_versions(self.store.versions(self.data.cik, analysis))
 
     def _save_version(self, analysis: str, note: str):
         if not self.data:
             return
-        page = {"model": self.model, "buffett": self.buffett}[analysis]
+        page = {"model": self.model, "buffett": self.buffett, "where_to_care": self.wtc}[analysis]
         self.store.save_version(self.data.cik, analysis, page.body(), note)
         self._refresh_versions(analysis)
         self.statusBar().showMessage("Version saved.")
@@ -653,7 +681,10 @@ class MainWindow(QMainWindow):
             return
         body = {k: v for k, v in body.items() if not k.startswith("_")}
         self.store.save_assumptions(self.data.cik, analysis, body)
-        if analysis == "model":
+        if analysis == "where_to_care":
+            self.wtc.set_data(self.data.statements, body, self.data.segments, self._ke())
+            self._refresh_factor_sizing()
+        elif analysis == "model":
             self.model.set_data(self.data.statements, body)
         else:
             self.buffett.set_data(self.data.statements, body)
@@ -682,6 +713,11 @@ class MainWindow(QMainWindow):
         self.model.set_versions(self.store.versions(self.data.cik, "model"))
         self._refresh_moat()
         self.summary.set_data(self.data.statements, self.data.profile)
+        self.wtc.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "where_to_care"),
+                          self.data.segments, self._ke())
+        self.wtc.set_versions(self.store.versions(self.data.cik, "where_to_care"))
+        self.factors.set_data(self.store.load_assumptions(self.data.cik, "factors"))
+        self._refresh_factor_sizing()
         self.comps.subject_md = None
         self.comps.set_companies(self._peer_sources())
         self.comps.set_subject(self.data.ticker or self.data.cik, self.data.statements,
