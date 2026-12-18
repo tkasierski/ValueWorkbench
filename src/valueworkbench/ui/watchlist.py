@@ -55,8 +55,9 @@ class Watchlist(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.verticalHeader().setDefaultSectionSize(26)
         h = self.table.horizontalHeader()
-        h.setSectionResizeMode(QHeaderView.ResizeToContents)
-        h.setStretchLastSection(True)
+        h.setSectionResizeMode(QHeaderView.Interactive)
+        h.setStretchLastSection(False)
+        h.setMinimumSectionSize(40)
         self.table.cellClicked.connect(self._clicked)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._menu)
@@ -109,6 +110,14 @@ class Watchlist(QWidget):
                 self.table.setItem(i, j, it)
             if cik == self.current:
                 self.table.selectRow(i)
+        self.fit()
+
+    def fit(self):
+        """Columns sized to their bold headers; the panel is made wide enough to show all four."""
+        theme.fit_columns(self.table, extra=16)
+        need = sum(self.table.columnWidth(c) for c in range(self.table.columnCount())) + 24
+        self.table.setMinimumWidth(need)
+        self.setMinimumWidth(need + 14)
 
     def _clicked(self, row: int, _col: int):
         it = self.table.item(row, 0)

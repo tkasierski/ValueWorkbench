@@ -241,7 +241,7 @@ class MainWindow(QMainWindow):
         self._filed_dock()
         checks = self.findChild(QDockWidget, "ChecksDock")
         checks.raise_()
-        self.resizeDocks([checks, self.findChild(QDockWidget, "NamesDock")], [380, 250], Qt.Horizontal)
+        self.resizeDocks([checks, self.findChild(QDockWidget, "NamesDock")], [380, 300], Qt.Horizontal)
 
         saved = layout_settings().value("main")
         self._default_main = self.saveState(LAYOUT_VERSION)
