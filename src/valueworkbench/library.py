@@ -24,8 +24,9 @@ CATEGORIES = {
     "Annual & quarterly (10-K, 10-Q)": ("10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "40-F"),
     "Earnings & updates (8-K 2.02 / 7.01 / 8.01)": ("8-K",),
     "Proxy (DEF 14A)": ("DEF 14A", "DEFA14A"),
-    "Insider (3, 4, 5)": ("3", "4", "5"),
-    "Ownership (13D / 13G)": ("SC 13D", "SC 13G", "SC 13D/A", "SC 13G/A"),
+    "Insider (3, 4, 5)": ("3", "4", "5", "3/A", "4/A", "5/A"),
+    "Ownership (13D / 13G)": ("SC 13D", "SC 13G", "SC 13D/A", "SC 13G/A", "SCHEDULE 13D", "SCHEDULE 13D/A",
+                              "SCHEDULE 13G", "SCHEDULE 13G/A"),
 }
 EARNINGS_ITEMS = ("2.02", "7.01", "8.01")
 ITEM_NAMES = {"1.01": "Material agreement", "1.02": "Agreement terminated", "2.01": "Acquisition / disposition",

@@ -38,6 +38,7 @@ from .management_page import ManagementPage
 from .documents_page import DocumentsPage
 from .factors_page import FactorsPage
 from .news_page import NewsPage
+from .ownership_page import OwnershipPage
 from .reverse_dcf_page import ReverseDcfPage
 from ..analysis.reverse_dcf import RdcfInputs
 from .watchlist import Watchlist, status as target_status
@@ -47,7 +48,7 @@ KEY_ROLE = Qt.UserRole
 STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
 # Tabs follow the order of the analysis: orient, judge the business, find what matters,
 # then value it, then write down the decision. Financials and Theoretical Loss are reference.
-FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", True), ("MANAGEMENT", True), ("WHERE TO CARE", True), ("CRITICAL FACTORS", True),
+FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", True), ("MANAGEMENT", True), ("OWNERSHIP", True), ("WHERE TO CARE", True), ("CRITICAL FACTORS", True),
              ("BUFFETT STYLE", True), ("MODEL", True), ("REVERSE DCF", True), ("RATIOS", True), ("COMPS", True), ("SUMMARY", True), ("DOCUMENTS", True), ("NEWS", True),
              ("JOURNAL", False),
              ("FINANCIALS", True), ("THEORETICAL LOSS", False)]
@@ -253,7 +254,11 @@ class MainWindow(QMainWindow):
         self.rdcf = ReverseDcfPage()
         self.rdcf.changed.connect(lambda body: self._save_analysis("reverse_dcf", body))
         self._md = None
-        built = {"REVERSE DCF": self.rdcf, "NEWS": self.news, "DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
+        from ..ownership import OwnershipClient
+        self.own = OwnershipPage(OwnershipClient(self.settings.sec_user_agent or "ValueWorkbench user@example.com"))
+        self.own.watch_changed.connect(lambda ciks: self.store.save_assumptions("_global", "watched_managers",
+                                                                                {"ciks": ciks}))
+        built = {"OWNERSHIP": self.own, "REVERSE DCF": self.rdcf, "NEWS": self.news, "DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
                  "MODEL": self.model, "MOAT": self.moat, "RATIOS": self.ratios, "COMPS": self.comps,
                  "SUMMARY": self.summary, "FINANCIALS": body}
         for name, _ in FUNCTIONS:
@@ -774,6 +779,8 @@ class MainWindow(QMainWindow):
                           self.data.segments, self._ke())
         self.wtc.set_versions(self.store.versions(self.data.cik, "where_to_care"))
         self.factors.set_data(self.store.load_assumptions(self.data.cik, "factors"))
+        self.own.set_company(self.data.cik, self.data.ticker, self.data.name, self.data.filings,
+                             (self.store.load_assumptions("_global", "watched_managers") or {}).get("ciks", []))
         self.news.set_company(self.data.cik, self.data.ticker, self.data.name, self.data.filings,
                               self.store.load_assumptions(self.data.cik, "news"))
         self._refresh_factor_sizing()
@@ -1065,6 +1072,7 @@ class MainWindow(QMainWindow):
         ok = SettingsDialog(self.settings, self).exec() == QDialog.Accepted
         if ok and hasattr(self, "docs") and self.settings.sec_user_agent:
             self.docs.sec.ua = self.settings.sec_user_agent
+            self.own.client.ua = self.settings.sec_user_agent
         if ok and self.data:
             self.statusBar().showMessage("Settings saved. Reload to apply.")
         return ok
