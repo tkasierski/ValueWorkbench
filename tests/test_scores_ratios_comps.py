@@ -77,3 +77,39 @@ def test_comps_stats_and_implied():
     assert t == {"ev_rev": 3.0, "ev_ebitda": None, "ev_ebit": 12.0}
     cs = comps.CompsSet.from_body({"peers": ["ctas"], "transactions": [{"target": "X"}]})
     assert cs.body() == {"peers": ["CTAS"], "transactions": [{"target": "X"}]}
+
+
+def test_peer_trends():
+    from valueworkbench.analysis import comps as C
+    subj = {"FY2020": {"ebit_margin": 0.15}, "FY2021": {"ebit_margin": 0.18}, "FY2022": {"ebit_margin": 0.20}}
+    peers = {"A": {"FY2020": {"ebit_margin": 0.10}, "FY2021": {"ebit_margin": 0.11}, "FY2022": {"ebit_margin": 0.10}},
+             "B": {"FY2020": {"ebit_margin": 0.20}, "FY2021": {"ebit_margin": 0.19}, "FY2022": {"ebit_margin": 0.18}},
+             "C": {"FY2020": {"ebit_margin": 0.12}, "FY2022": {"ebit_margin": 0.12}}}
+    t = C.trends(subj, peers, "ebit_margin")
+    r0, r2 = t["rows"][0], t["rows"][-1]
+    assert r0["median"] == 0.12 and abs(r0["gap"] - 0.03) < 1e-12 and r0["rank"] == 2 and r0["of"] == 4
+    assert r2["rank"] == 1 and t["rows"][1]["n"] == 2
+    s = t["summary"]
+    assert s["direction"] == "gaining ground" and s["better_years"] == 3
+    lev = C.trends({"FY2020": {"nd_ebitda": 3.0}, "FY2021": {"nd_ebitda": 1.0}},
+                   {"A": {"FY2020": {"nd_ebitda": 2.0}, "FY2021": {"nd_ebitda": 2.0}}}, "nd_ebitda")
+    assert lev["summary"]["direction"] == "gaining ground" and lev["summary"]["better_years"] == 1
+
+
+def test_trend_sentence():
+    from valueworkbench.analysis import comps as C
+    from valueworkbench.ui.comps_page import trend_sentence
+    subj = {"FY2020": {"ebit_margin": 0.15}, "FY2022": {"ebit_margin": 0.20}}
+    peers = {"A": {"FY2020": {"ebit_margin": 0.12}, "FY2022": {"ebit_margin": 0.14}}}
+    s = trend_sentence("EBIT margin", "%", C.trends(subj, peers, "ebit_margin")["summary"], 1)
+    assert "+3.0 pts" in s and "+6.0 pts" in s and "gaining ground" in s and "2 of 2" in s
+    assert "Add peers" in trend_sentence("EBIT margin", "%", {"years": 0}, 0)
+
+
+def test_trends_skip_years_subject_or_peers_lack():
+    from valueworkbench.analysis import comps as C
+    subj = {"FY2024": {"ebit_margin": 0.2}, "FY2025": {"ebit_margin": 0.2}}
+    peers = {"A": {"FY2024": {"ebit_margin": 0.1}, "FY2025": {"ebit_margin": 0.1}, "FY2026": {"ebit_margin": 0.3}},
+             "B": {"FY2024": {"ebit_margin": 0.1}}}
+    ys = [r["year"] for r in C.trends(subj, peers, "ebit_margin")["rows"]]
+    assert ys == ["2024"]

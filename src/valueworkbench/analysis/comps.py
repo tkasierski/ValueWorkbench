@@ -60,7 +60,11 @@ HISTORY_METRICS = [
     ("P / E", "pe", "x"), ("Gross margin", "gross_margin", "%"), ("EBIT margin", "ebit_margin", "%"),
     ("Net margin", "net_margin", "%"), ("ROE", "roe", "%"), ("ROIC", "roic", "%"),
     ("Revenue growth", "rev_yoy", "%"), ("EPS growth", "eps_yoy", "%"), ("Revenue ($mm)", "revenue", "$"),
+    ("EBITDA margin", "ebitda_margin", "%"), ("Net debt / EBITDA", "nd_ebitda", "x"), ("Debt / equity", "de", "x"),
+    ("FCF / net income", "fcf_ni", "x"), ("Capex % revenue", "capex_rev", "%"),
 ]
+# Metrics where a lower number is the better position (used only for wording, never for a score).
+LOWER_IS_BETTER = {"nd_ebitda", "de", "capex_rev"}
 
 # What a multiple is applied to, for implied values: (subject statement key, is_ev)
 IMPLIED = {
@@ -178,6 +182,54 @@ def history(st: StatementSet, md=None, years: int = 10) -> dict:
         r["revenue"] = st.value("Revenue", lab)
         out[lab] = r
     return out
+
+
+def _pct(vals, q):
+    v = sorted(vals)
+    if not v:
+        return None
+    k = (len(v) - 1) * q
+    lo, hi = int(k), min(int(k) + 1, len(v) - 1)
+    return v[lo] + (v[hi] - v[lo]) * (k - lo)
+
+
+def trends(subject: dict, peers: dict[str, dict], key: str, years: int = 10) -> dict:
+    """Subject vs the peer group by fiscal year for one metric.
+
+    subject / peers: history() output ({label: {key: value}}). Returns
+    {'rows': [{year, subject, median, p25, p75, low, high, n, rank, gap}], 'summary': {...}}.
+    rank = subject's position from the top (1 = highest) among subject + peers that year.
+    gap = subject - median (percentage points for % metrics)."""
+    by = lambda h: {fiscal_year(lab): v.get(key) for lab, v in h.items()}
+    s = by(subject)
+    p = {t: by(h) for t, h in peers.items()}
+    # only years the subject reported and enough peers did too (a year-end only one early filer has reached
+    # would otherwise drag the median around)
+    need = min(2, len(p))
+    ys = [y for y in sorted(s) if s[y] is not None and sum(1 for h in p.values() if h.get(y) is not None) >= need]
+    ys = ys[-years:]
+    rows = []
+    for y in ys:
+        vals = [h[y] for h in p.values() if h.get(y) is not None]
+        sv = s.get(y)
+        med = statistics.median(vals) if vals else None
+        rank = 1 + sum(1 for v in vals if v > sv) if sv is not None and vals else None
+        rows.append({"year": y, "subject": sv, "median": med, "p25": _pct(vals, 0.25), "p75": _pct(vals, 0.75),
+                     "low": min(vals) if vals else None, "high": max(vals) if vals else None, "n": len(vals),
+                     "rank": rank, "of": len(vals) + 1 if sv is not None else None,
+                     "gap": sv - med if sv is not None and med is not None else None})
+    gaps = [r for r in rows if r["gap"] is not None]
+    summ = {"years": len(gaps)}
+    if gaps:
+        better = (lambda g: g < 0) if key in LOWER_IS_BETTER else (lambda g: g > 0)
+        summ.update(first=gaps[0], last=gaps[-1], better_years=sum(1 for r in gaps if better(r["gap"])),
+                    lower_is_better=key in LOWER_IS_BETTER)
+        d = gaps[-1]["gap"] - gaps[0]["gap"]
+        summ["change"] = d
+        summ["direction"] = ("gaining ground" if better(d) else "losing ground") if len(gaps) > 1 and d else "flat"
+        meds = [r["median"] for r in rows if r["median"] is not None]
+        summ["peer_change"] = meds[-1] - meds[0] if len(meds) > 1 else None
+    return {"rows": rows, "summary": summ}
 
 
 def fiscal_year(label: str) -> str:

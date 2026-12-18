@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import statistics
 
-from PySide6.QtCore import QObject, QThread, Qt, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, QThread, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLineEdit, QListWidget, QPushButton, QTableWidgetItem, QVBoxLayout, QWidget,
+    QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QSizePolicy, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from ..analysis import comps as C
@@ -143,9 +145,34 @@ class CompsPage(PanelPage):
                                "Saved with this company."))
         p_t = self.add_panel("transactions", "COMPARABLE TRANSACTIONS", tc, right_of=p_i)
         self.tabifyDockWidget(p_t, p_h)
+
+        # trends vs peers
+        rc, rl = card()
+        rb = QHBoxLayout()
+        self.r_metric = QComboBox()
+        for label, key, _k in C.HISTORY_METRICS:
+            self.r_metric.addItem(label, key)
+        self.r_metric.currentIndexChanged.connect(self.render_trends)
+        rb.addWidget(self.r_metric)
+        rb.addStretch()
+        rl.addLayout(rb)
+        self.r_summary = QLabel("")
+        self.r_summary.setWordWrap(True)
+        self.r_summary.setStyleSheet(f"color: {theme.TEXT};")
+        rl.addWidget(self.r_summary)
+        self.r_chart = TrendChart()
+        rl.addWidget(self.r_chart, 1)
+        self.r_table = grid.table(stick_right=True)
+        rl.addWidget(self.r_table, 1)
+        rl.addWidget(grid.note("Years where the subject and 2+ peers reported. Gap = subject minus median "
+                               "(points for %). Rank 1 = highest. Description only; what it means is your call."))
+        rl.addWidget(grid.note("Reminder: read what each peer's management says about market share, margins and "
+                               "pricing, and compare it with these numbers and with each other.", theme.AMBER))
+        p_r = self.add_panel("trends", "TRENDS VS PEERS", rc, right_of=p_i)
+        self.tabifyDockWidget(p_t, p_r)
         p_h.raise_()
         self.resizeDocks([p_peers, p_g], [260, 1300], Qt.Horizontal)
-        self.resizeDocks([p_g, p_i], [470, 380], Qt.Vertical)
+        self.resizeDocks([p_g, p_i, p_r], [380, 460, 460], Qt.Vertical)
         self.resizeDocks([p_i, p_h], [780, 520], Qt.Horizontal)
         self.finish_layout()
 
@@ -291,6 +318,7 @@ class CompsPage(PanelPage):
         theme.fit_columns(self.g_table)
         self._render_implied(stats)
         self.render_history()
+        self.render_trends()
 
     def _render_implied(self, stats):
         names = {m[1]: m[0] for m in C.PEER_METRICS}
@@ -342,6 +370,47 @@ class CompsPage(PanelPage):
             if "(subject)" in n:
                 self.h_table.verticalHeaderItem(i).setForeground(theme_brush(theme.ACCENT))
         theme.fit_columns(self.h_table)
+
+    def _trend_inputs(self):
+        subj = C.history(self.subject[1], self._subject_md()) if self.subject and self.subject[1] is not None else {}
+        peers = {}
+        for t in self.set.peers:
+            p = self.cache.get(t)
+            if p is not None and p.statements is not None:
+                peers[t] = C.history(p.statements, p.market)
+        return subj, peers
+
+    def render_trends(self, *_):
+        key = self.r_metric.currentData()
+        label, kind = next((l, k) for l, kk, k in C.HISTORY_METRICS if kk == key)
+        subj, peers = self._trend_inputs()
+        tr = C.trends(subj, peers, key) if peers else {"rows": [], "summary": {"years": 0}}
+        rows = tr["rows"]
+        self.r_summary.setText(trend_sentence(label, kind, tr["summary"], len(peers)))
+        name = self.subject[0] if self.subject else "Subject"
+        self.r_chart.set_data(rows, kind, name)
+        cols = [r["year"] for r in rows]
+        lines = [(name, "subject"), ("Peer median", "median"), ("Gap vs median", "gap"), ("Rank", "rank"),
+                 ("Peer 25th pct", "p25"), ("Peer 75th pct", "p75")]
+        grid.reset(self.r_table, [l for l, _ in lines], cols)
+        better = (lambda g: g < 0) if key in C.LOWER_IS_BETTER else (lambda g: g > 0)
+        for j, r in enumerate(rows):
+            for i, (_l, f) in enumerate(lines):
+                v = r[f]
+                color = None
+                if f == "gap":
+                    text = "" if v is None else (f"{v * 100:+,.1f} pts" if kind == "%" else f"{v:+,.2f}x" if kind == "x"
+                                                 else f"{v:+,.2f}")
+                    if v:
+                        color = theme.ACCENT if better(v) else theme.RED
+                elif f == "rank":
+                    text = f"{v} of {r['of']}" if v is not None else ""
+                else:
+                    text = grid.fmt(v, kind)
+                self.r_table.setItem(i, j, grid.item(text, self.mono, color=color))
+        if lines:
+            self.r_table.verticalHeaderItem(0).setForeground(theme_brush(theme.ACCENT))
+        theme.fit_columns(self.r_table)
 
     def _subject_md(self):
         return getattr(self, "subject_md", None)
@@ -421,3 +490,135 @@ def ro(it):
 def theme_brush(c):
     from PySide6.QtGui import QBrush, QColor
     return QBrush(QColor(c))
+
+
+def _gap_text(v, kind):
+    if kind == "%":
+        return f"{v * 100:+,.1f} pts"
+    if kind == "x":
+        return f"{v:+,.2f}x"
+    return f"{v:+,.2f}"
+
+
+def trend_sentence(label: str, kind: str, s: dict, n_peers: int) -> str:
+    """Plain description of the trend summary. No verdict."""
+    if not n_peers:
+        return "Add peers and load them to see trends."
+    if not s.get("years"):
+        return f"{label}: no overlapping years between the subject and its peers."
+    f, l = s["first"], s["last"]
+    side = "below" if s["lower_is_better"] else "above"
+    out = (f"{label}: {_gap_text(f['gap'], kind)} vs peer median in {f['year']}, "
+           f"{_gap_text(l['gap'], kind)} in {l['year']}")
+    if s["years"] > 1:
+        out += f" ({s['direction']})"
+    out += f". Better than median ({side} it) in {s['better_years']} of {s['years']} years"
+    if s.get("peer_change") is not None:
+        out += f"; peer median moved {_gap_text(s['peer_change'], kind)} over the period"
+    out += f". {n_peers} peer{'s' if n_peers != 1 else ''}."
+    if s["lower_is_better"]:
+        out += " Lower is better for this metric."
+    return out
+
+
+class TrendChart(QWidget):
+    """Subject line over the peer median, interquartile band and full range."""
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumHeight(110)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.rows, self.kind, self.name = [], "%", ""
+
+    def set_data(self, rows, kind, name):
+        self.rows, self.kind, self.name = rows, kind, name
+        self.update()
+
+    def _fmt(self, v):
+        t = f"{v * 100:.0f}%" if self.kind == "%" else f"{v:.1f}x" if self.kind == "x" else f"{v:.1f}"
+        return t[1:] if t in ("-0%", "-0.0x", "-0.0") else t
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect().adjusted(44, 20, -52, -20))
+        rows = self.rows
+        vals = [v for x in rows for v in (x["subject"], x["low"], x["high"]) if v is not None]
+        if len(rows) < 2 or not vals:
+            p.setPen(QColor(theme.FAINT))
+            p.drawText(self.rect(), Qt.AlignCenter, "Not enough overlapping years yet")
+            return
+        lo, hi = min(vals), max(vals)
+        pad = (hi - lo) * 0.06 or abs(hi) * 0.1 or 1.0
+        lo, hi = lo - pad, hi + pad
+        n = len(rows)
+        x_of = lambda i: r.left() + i / (n - 1) * r.width()
+        y_of = lambda v: r.bottom() - (v - lo) / (hi - lo) * r.height()
+        p.setFont(theme.mono_font(8))
+        # grid + axis labels
+        for k in range(5):
+            v = lo + (hi - lo) * k / 4
+            y = y_of(v)
+            p.setPen(QPen(QColor(theme.BORDER), 1, Qt.DotLine))
+            p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
+            p.setPen(QColor(theme.FAINT))
+            p.drawText(QRectF(0, y - 7, r.left() - 6, 14), Qt.AlignRight | Qt.AlignVCenter, self._fmt(v))
+        if lo < 0 < hi:
+            p.setPen(QPen(QColor(theme.MUTED), 1))
+            p.drawLine(QPointF(r.left(), y_of(0)), QPointF(r.right(), y_of(0)))
+
+        def band(lo_k, hi_k, alpha):
+            pts = [(i, x[lo_k], x[hi_k]) for i, x in enumerate(rows) if x[lo_k] is not None and x[hi_k] is not None]
+            if len(pts) < 2:
+                return
+            path = QPainterPath(QPointF(x_of(pts[0][0]), y_of(pts[0][2])))
+            for i, _a, b in pts[1:]:
+                path.lineTo(QPointF(x_of(i), y_of(b)))
+            for i, a, _b in reversed(pts):
+                path.lineTo(QPointF(x_of(i), y_of(a)))
+            path.closeSubpath()
+            c = QColor(theme.MUTED)
+            c.setAlpha(alpha)
+            p.fillPath(path, c)
+
+        def line(k, pen):
+            path, started = QPainterPath(), False
+            for i, x in enumerate(rows):
+                if x[k] is None:
+                    started = False
+                    continue
+                pt = QPointF(x_of(i), y_of(x[k]))
+                path.lineTo(pt) if started else path.moveTo(pt)
+                started = True
+            p.setPen(pen)
+            p.drawPath(path)
+
+        band("low", "high", 35)
+        band("p25", "p75", 80)
+        line("median", QPen(QColor(theme.TEXT), 1.3, Qt.DashLine))
+        line("subject", QPen(QColor(theme.ACCENT), 2.2))
+        # end labels (median label pushed clear of the subject's when they'd overlap)
+        used = None
+        for k, color in (("subject", theme.ACCENT), ("median", theme.TEXT)):
+            last = next(((i, x[k]) for i, x in reversed(list(enumerate(rows))) if x[k] is not None), None)
+            if last:
+                y = y_of(last[1]) + 4
+                if used is not None and abs(y - used) < 12:
+                    y = used + (12 if y >= used else -12)
+                used = y if used is None else used
+                p.setPen(QColor(color))
+                p.drawText(QPointF(r.right() + 5, y), self._fmt(last[1]))
+        # years
+        p.setPen(QColor(theme.FAINT))
+        step = max(1, n // 10)
+        for i in range(0, n, step):
+            t = str(rows[i]["year"])
+            w = p.fontMetrics().horizontalAdvance(t)
+            p.drawText(QPointF(x_of(i) - w / 2, r.bottom() + 15), t)
+        # legend
+        lx = r.left()
+        for text, color in ((f"— {self.name}", theme.ACCENT), ("- - peer median", theme.TEXT),
+                            ("▮ middle half", theme.MUTED), ("▯ full range", theme.FAINT)):
+            p.setPen(QColor(color))
+            p.drawText(QPointF(lx, 13), text)
+            lx += p.fontMetrics().horizontalAdvance(text) + 16

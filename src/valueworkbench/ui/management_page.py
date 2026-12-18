@@ -120,6 +120,12 @@ class ManagementPage(PanelPage):
         inner = QWidget()
         inner.setStyleSheet("background: transparent;")
         il = QVBoxLayout(inner)
+        il.addWidget(grid.note(
+            "Before grading candor: read shareholder letters and results commentary (mostly not in the 10-K). "
+            "Salesperson or partner? Do they own mistakes and give bad news plainly?", theme.AMBER))
+        il.addWidget(grid.note(
+            "Read the comp group's commentary too: how does each team talk about share, margins, pricing? "
+            "Whose story do the numbers back?", theme.AMBER))
         self.grade_rows = {}
         for k, label in G.GRADES:
             r = GradeRow(k, label)
