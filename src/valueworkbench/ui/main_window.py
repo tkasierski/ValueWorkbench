@@ -10,12 +10,12 @@ Layout (terminal-style, every side panel dockable):
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, QThread, Qt, Signal
-from PySide6.QtGui import QAction, QBrush, QColor, QFont, QKeySequence, QShortcut
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal
+from PySide6.QtGui import QPixmap, QAction, QBrush, QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QStackedWidget, QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QHBoxLayout,
     QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QSpinBox, QTabBar, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QDoubleSpinBox, QSpinBox, QTabBar, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..config import Settings
@@ -26,11 +26,16 @@ from ..store import Store
 from ..workspace import CompanyData, load_company, rebuild
 from . import theme
 from .buffett_page import BuffettPage
+from .overview_page import OverviewPage
+from .watchlist import Watchlist, status as target_status
 
 KEY_ROLE = Qt.UserRole
 STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
-FUNCTIONS = [("FINANCIALS", True), ("BUFFETT STYLE", True), ("THEORETICAL LOSS", False),
-             ("WHERE TO CARE", False), ("MOAT", False), ("CRITICAL FACTORS", False), ("JOURNAL", False)]
+# Tabs follow the order of the analysis: orient, judge the business, find what matters,
+# then value it, then write down the decision. Financials and Theoretical Loss are reference.
+FUNCTIONS = [("OVERVIEW", True), ("MOAT", False), ("WHERE TO CARE", False), ("CRITICAL FACTORS", False),
+             ("BUFFETT STYLE", True), ("MODEL", False), ("JOURNAL", False),
+             ("FINANCIALS", True), ("THEORETICAL LOSS", False)]
 
 
 def fmt(value: float | None, unit: str) -> str:
@@ -100,6 +105,41 @@ class Loader(QObject):
             self.failed.emit(f"{type(exc).__name__}: {exc}")
 
 
+class MarketLoader(QObject):
+    done = Signal(object, object)   # MarketData | None, logo bytes | None
+
+    def __init__(self, ticker: str, refresh: bool):
+        super().__init__()
+        self.ticker, self.refresh = ticker, refresh
+
+    def run(self):
+        from .. import market
+        md = logo = None
+        try:
+            md = market.load(self.ticker, refresh=self.refresh)
+            logo = market.logo(md.website) if md else None
+        except Exception:
+            pass
+        self.done.emit(md, logo)
+
+
+class PriceRefresher(QObject):
+    done = Signal()
+
+    def __init__(self, tickers: list[str]):
+        super().__init__()
+        self.tickers = tickers
+
+    def run(self):
+        from .. import market
+        for t in self.tickers:
+            try:
+                market.load(t)
+            except Exception:
+                pass
+        self.done.emit()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -132,11 +172,13 @@ class MainWindow(QMainWindow):
         tl.setContentsMargins(14, 0, 14, 0)
         tl.addWidget(self.tabs)
         tl.addStretch()
+        self.fin_buttons = []
         for text, slot in [("Summary", self.summary_view), ("Detail", self.detail_view),
                            ("Empty lines", self.toggle_empty)]:
             b = QPushButton(text)
             b.clicked.connect(slot)
             tl.addWidget(b)
+            self.fin_buttons.append(b)
         outer.addWidget(tabs_row)
 
         self.tree = QTreeWidget()
@@ -151,21 +193,38 @@ class MainWindow(QMainWindow):
         bl.setContentsMargins(14, 6, 6, 10)
         bl.addWidget(self.tree)
         self.pages = QStackedWidget()
-        self.pages.addWidget(body)
+        self.overview = OverviewPage()
+        self.overview.notes_changed.connect(self._queue_notes)
+        self.overview.refresh_market.connect(lambda: self.load_market(True))
         self.buffett = BuffettPage()
         self.buffett.changed.connect(self._save_buffett)
         self.buffett.fetch_price.connect(self._fetch_price)
-        self.pages.addWidget(self.buffett)
+        built = {"OVERVIEW": self.overview, "BUFFETT STYLE": self.buffett, "FINANCIALS": body}
+        for name, _ in FUNCTIONS:
+            page = built.get(name)
+            if page is None:
+                page = QLabel(f"{name.title()}: coming in a later phase")
+                page.setAlignment(Qt.AlignCenter)
+                page.setStyleSheet(f"color: {theme.FAINT};")
+            self.pages.addWidget(page)
+        self._notes_timer = QTimer(self)
+        self._notes_timer.setSingleShot(True)
+        self._notes_timer.setInterval(800)
+        self._notes_timer.timeout.connect(self._save_notes)
+        self._pending_notes = None
+        self.market = None
         self.tabs.currentChanged.connect(self._switch_page)
+        self._switch_page(0)
         outer.addWidget(self.pages, 1)
         self.setCentralWidget(central)
 
+        self._names_dock()
         self._source_dock()
         self._checks_dock()
         self._filed_dock()
         checks = self.findChild(QDockWidget, "ChecksDock")
         checks.raise_()
-        self.resizeDocks([checks], [380], Qt.Horizontal)
+        self.resizeDocks([checks, self.findChild(QDockWidget, "NamesDock")], [380, 250], Qt.Horizontal)
 
         self.statusBar().showMessage("Ctrl+K: ticker or CIK   |   Right-click a number to override it   |   Values in $mm except per share")
         QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: (self.command.setFocus(), self.command.selectAll()))
@@ -207,6 +266,13 @@ class MainWindow(QMainWindow):
         w.setObjectName("Header")
         lay = QHBoxLayout(w)
         lay.setContentsMargins(18, 14, 18, 4)
+        self.h_logo = QLabel("")
+        self.h_logo.setFixedSize(44, 44)
+        self.h_logo.setAlignment(Qt.AlignCenter)
+        self.h_logo.setStyleSheet(f"background: {theme.PANEL}; border: 1px solid {theme.BORDER}; border-radius: 8px; "
+                                  f"color: {theme.MUTED}; font-weight: 700;")
+        lay.addWidget(self.h_logo)
+        lay.addSpacing(10)
         self.h_ticker = QLabel("—")
         self.h_ticker.setObjectName("Ticker")
         self.h_name = QLabel("Load a company to begin")
@@ -220,7 +286,86 @@ class MainWindow(QMainWindow):
         col.addWidget(self.h_meta)
         lay.addLayout(col)
         lay.addStretch()
+        self.t_price = QDoubleSpinBox()
+        self.t_buy = QDoubleSpinBox()
+        for label, box in (("Buy target", self.t_buy), ("Price target", self.t_price)):
+            box.setRange(0, 1e7)
+            box.setDecimals(2)
+            box.setPrefix("$ ")
+            box.setSpecialValueText("not set")
+            box.setFixedWidth(120)
+            box.setFont(self.mono)
+            box.editingFinished.connect(self._save_targets)
+            c = QVBoxLayout()
+            c.setSpacing(2)
+            l = QLabel(label)
+            l.setObjectName("Meta")
+            c.addWidget(l)
+            c.addWidget(box)
+            lay.addLayout(c)
+            lay.addSpacing(8)
+        self.t_status = QLabel("")
+        self.t_status.setObjectName("Meta")
+        self.t_status.setMinimumWidth(170)
+        lay.addWidget(self.t_status)
+        self.t_price.setEnabled(False)
+        self.t_buy.setEnabled(False)
         return w
+
+    def _save_targets(self):
+        if not self.data:
+            return
+        body = {"price_target": self.t_price.value() or None, "buy_target": self.t_buy.value() or None}
+        if body != (self.store.load_assumptions(self.data.cik, "targets") or {}):
+            self.store.save_assumptions(self.data.cik, "targets", body)
+        self._show_target_status()
+        self.watch.reload()
+
+    def _show_target_status(self):
+        price = self.market.price if self.market else None
+        s = target_status(price, self.t_buy.value() or None, self.t_price.value() or None)
+        bits = []
+        if s["at_buy"]:
+            bits.append("AT OR BELOW BUY TARGET")
+        elif s["to_buy"] is not None:
+            bits.append(f"{-s['to_buy'] * 100:.0f}% above buy")
+        if s["upside"] is not None:
+            bits.append(f"{s['upside'] * 100:+.0f}% to target")
+        self.t_status.setText("\n".join(bits) if bits else ("Set your targets" if price else ""))
+        self.t_status.setStyleSheet(f"color: {theme.ACCENT if s['at_buy'] else theme.MUTED};")
+
+    def closeEvent(self, event):
+        for name in ("_thread", "_mthread", "_pthread"):
+            t = getattr(self, name, None)
+            if t is not None and t.isRunning():
+                t.quit()
+                t.wait(5000)
+        super().closeEvent(event)
+
+    def _names_dock(self):
+        dock = QDockWidget("NAMES", self)
+        dock.setObjectName("NamesDock")
+        self.watch = Watchlist(self.store)
+        self.watch.setMinimumWidth(240)
+        self.watch.open_ticker.connect(self.open_ticker)
+        self.watch.refresh_prices.connect(self.refresh_prices)
+        dock.setWidget(self.watch)
+        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+        self.watch.reload()
+
+    def open_ticker(self, ticker: str):
+        self.command.setText(ticker)
+        self.load(False)
+
+    def refresh_prices(self):
+        self.statusBar().showMessage("Refreshing prices…")
+        self._pthread = QThread(self)
+        self._prefresher = PriceRefresher(self.watch.tickers())
+        self._prefresher.moveToThread(self._pthread)
+        self._pthread.started.connect(self._prefresher.run)
+        self._prefresher.done.connect(lambda: (self.watch.reload(), self.statusBar().showMessage("Prices refreshed.")))
+        self._prefresher.done.connect(self._pthread.quit)
+        self._pthread.start()
 
     def _source_dock(self):
         dock = QDockWidget("SOURCE", self)
@@ -326,7 +471,61 @@ class MainWindow(QMainWindow):
         cached = "  ·  from cache" if data.from_cache else ""
         self.h_meta.setText(f"CIK {data.cik}  ·  LTM through {ltm}  ·  SEC data fetched {data.fetched_at[:16]} UTC{cached}  ·  $mm")
         self.statusBar().showMessage("Loaded.")
+        self.market = None
+        self.h_logo.setPixmap(QPixmap())
+        self.h_logo.setText((data.ticker or data.name or "?")[:2].upper())
+        t = self.store.load_assumptions(data.cik, "targets") or {}
+        for box, k in ((self.t_price, "price_target"), (self.t_buy, "buy_target")):
+            box.blockSignals(True)
+            box.setValue(t.get(k) or 0)
+            box.blockSignals(False)
+            box.setEnabled(True)
+        self._show_target_status()
+        self.watch.current = data.cik
+        self.watch.reload()
+        saved = self.store.load_assumptions(data.cik, "overview") or {}
+        self.overview.set_company(data.statements, saved.get("notes", ""))
         self.refresh_views()
+        self.load_market(False)
+
+    def load_market(self, refresh: bool):
+        if not self.data or not self.data.ticker:
+            self.overview.set_market(None)
+            return
+        self.statusBar().showMessage("Fetching market data…")
+        self._mthread = QThread(self)
+        self._mloader = MarketLoader(self.data.ticker, refresh)
+        self._mloader.moveToThread(self._mthread)
+        self._mthread.started.connect(self._mloader.run)
+        self._mloader.done.connect(self.on_market)
+        self._mloader.done.connect(self._mthread.quit)
+        self._mthread.start()
+
+    def on_market(self, md, logo: bytes | None):
+        if not self.data or (md and md.ticker != (self.data.ticker or "").upper()):
+            return
+        self.market = md
+        self.overview.set_market(md)
+        if logo:
+            pm = QPixmap()
+            if pm.loadFromData(logo):
+                self.h_logo.setText("")
+                self.h_logo.setPixmap(pm.scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        if md and md.price and self.buffett.a.price is None:
+            from ..prices import Quote
+            self.buffett.set_price(Quote(md.price, md.fetched_at, "Yahoo Finance"))
+        self._show_target_status()
+        self.watch.reload()
+        self.statusBar().showMessage("Market data updated." if md else "Market data unavailable (offline?).")
+
+    def _queue_notes(self, text: str):
+        self._pending_notes = text
+        self._notes_timer.start()
+
+    def _save_notes(self):
+        if self.data and self._pending_notes is not None:
+            self.store.save_assumptions(self.data.cik, "overview", {"notes": self._pending_notes})
+            self._pending_notes = None
 
     def refresh_views(self):
         self.populate()
@@ -337,6 +536,9 @@ class MainWindow(QMainWindow):
     def _switch_page(self, index: int):
         if index < self.pages.count():
             self.pages.setCurrentIndex(index)
+        on_fin = FUNCTIONS[index][0] == "FINANCIALS" if 0 <= index < len(FUNCTIONS) else False
+        for b in self.fin_buttons:
+            b.setVisible(on_fin)
 
     def _save_buffett(self, body: dict):
         if self.data:

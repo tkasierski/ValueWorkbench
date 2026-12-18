@@ -1,0 +1,90 @@
+import math
+from datetime import date
+
+import pytest
+
+from valueworkbench import market
+from valueworkbench.ui.watchlist import status
+from valueworkbench.workspace import load_company
+
+
+def test_ntm_blend():
+    w = market.ntm_weight("2027-06-30", today=date(2026, 12, 31))
+    assert w == pytest.approx(181 / 365)
+    assert market.ntm(100, 120, w) == pytest.approx(w * 100 + (1 - w) * 120)
+    assert market.ntm_weight("2026-01-01", today=date(2026, 12, 31)) == 0.0
+    assert market.ntm(None, 120, w) is None
+
+
+def test_risk_stats_known_series():
+    months = [f"20{21 + i // 12}-{i % 12 + 1:02d}-01" for i in range(60)]
+    bench = {m: (0.02 if i % 2 else -0.01) for i, m in enumerate(months)}
+    stock = {m: 2 * r for m, r in bench.items()}           # beta exactly 2
+    s = market.risk_stats(stock, bench)
+    assert s["months"] == 60
+    assert s["beta"] == pytest.approx(2.0)
+    assert s["correlation"] == pytest.approx(1.0)
+    g = (1.04 * 0.98) ** 30
+    assert s["cagr"] == pytest.approx(g ** (12 / 60) - 1)
+    assert s["downside_dev"] == pytest.approx(math.sqrt(30 * 0.02 ** 2 / 60) * math.sqrt(12))
+    assert s["max_drawdown"] == pytest.approx(-0.02)
+    assert market.risk_stats({}, {}) == {"months": 0}
+
+
+def test_domain():
+    assert market.domain_of("https://www.rollins.com") == "rollins.com"
+    assert market.domain_of("apple.com/") == "apple.com"
+    assert market.domain_of("") == ""
+
+
+def test_targets_status():
+    s = status(90, 100, 150)
+    assert s["at_buy"] and s["to_buy"] == pytest.approx(100 / 90 - 1)
+    assert s["upside"] == pytest.approx(150 / 90 - 1)
+    assert not status(120, 100, None)["at_buy"]
+    assert status(None, 100, 150)["to_buy"] is None
+
+
+def test_multiples_rol(tmp_path, monkeypatch, rol_payload):
+    from tests.test_workspace_ui import FakeClient
+    from valueworkbench.config import Settings
+    from valueworkbench.store import Store
+
+    monkeypatch.setenv("VALUEWORKBENCH_HOME", str(tmp_path))
+    monkeypatch.setenv("VALUEWORKBENCH_OFFLINE", "1")
+    st = load_company("ROL", Settings(sec_user_agent="T t@example.com"), Store(tmp_path / "w.db"),
+                      client=FakeClient(rol_payload), filings_fetcher=False).statements
+    ltm = "LTM Sep-2026"
+    v = lambda k: st.value(k, ltm)
+    md = market.MarketData(ticker="ROL", fetched_at="2026-12-18T00:00+00:00", price=50.0,
+                           current_fy=market.Estimate(revenue=4.0e9, eps=1.10),
+                           next_fy=market.Estimate(revenue=4.4e9, eps=1.25), current_fy_end="2026-12-31")
+    m = market.multiples(st, 50.0, md, today=date(2026, 12, 18))
+    rows = {r[0]: r for r in m["rows"]}
+    mcap = 50.0 * v("DilutedShares")
+    ev = mcap + (v("TotalDebt") or 0) - (v("Cash") or 0) - (v("STInvestments") or 0)
+    assert m["ltm_label"] == ltm
+    assert m["market_cap"] == pytest.approx(mcap) and m["ev"] == pytest.approx(ev)
+    assert rows["P/E"][1] == pytest.approx(mcap / v("NetIncome"))
+    assert rows["EV / EBIT"][1] == pytest.approx(ev / v("EBIT"))
+    w = 13 / 365
+    assert rows["P/E"][2] == pytest.approx(50.0 / (w * 1.10 + (1 - w) * 1.25))
+    assert rows["EV / Sales"][2] == pytest.approx(ev / (w * 4.0e9 + (1 - w) * 4.4e9))
+    # no price: nothing market-based, no crash
+    assert market.multiples(st, None)["rows"][0][1] is None
+
+
+def test_negative_denominator_is_nm():
+    assert math.isnan(market._ratio(10, -5))
+    assert market._ratio(10, 0) is None
+
+
+def test_market_cache_roundtrip(tmp_path, monkeypatch):
+    monkeypatch.setenv("VALUEWORKBENCH_HOME", str(tmp_path))
+    md = market.MarketData(ticker="X", fetched_at="2026-12-18T00:00+00:00", price=1.0,
+                           current_fy=market.Estimate(1, 2, 3))
+    (market._cache_dir() / "X.json").write_text(__import__("json").dumps(md.to_dict()))
+    back = market.cached("X")
+    assert back.price == 1.0 and back.current_fy.eps == 2
+    monkeypatch.setenv("VALUEWORKBENCH_OFFLINE", "1")
+    assert market.load("X") is None

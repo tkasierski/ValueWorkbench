@@ -1,0 +1,128 @@
+"""NAMES panel: every company you've worked on, one click to reopen it.
+
+All work on a name (overrides, mappings, assumptions, notes, targets) lives in the
+local database keyed by CIK, so reopening a name brings everything back. The list
+shows your price target and buy target next to the last price, and lights up a
+name when the price is at or below your buy target.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QBrush, QColor
+from PySide6.QtWidgets import (
+    QAbstractItemView, QHBoxLayout, QHeaderView, QLineEdit, QMenu, QPushButton, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
+)
+
+from .. import market
+from . import theme
+
+COLS = ["Ticker", "Last", "To buy", "Upside"]
+
+
+def status(price: float | None, buy: float | None, target: float | None) -> dict:
+    """Distances from the price to your targets. to_buy < 0 means it's above your buy price."""
+    out = {"to_buy": None, "upside": None, "at_buy": False}
+    if price:
+        if buy:
+            out["to_buy"] = buy / price - 1
+            out["at_buy"] = price <= buy
+        if target:
+            out["upside"] = target / price - 1
+    return out
+
+
+class Watchlist(QWidget):
+    open_ticker = Signal(str)
+    refresh_prices = Signal()
+
+    def __init__(self, store):
+        super().__init__()
+        self.store = store
+        self.mono = theme.mono_font(9)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(6, 6, 6, 6)
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("Filter names")
+        self.filter.textChanged.connect(self.reload)
+        lay.addWidget(self.filter)
+        self.table = QTableWidget(0, len(COLS))
+        self.table.setHorizontalHeaderLabels(COLS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setShowGrid(False)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.verticalHeader().setDefaultSectionSize(24)
+        h = self.table.horizontalHeader()
+        h.setSectionResizeMode(QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.cellClicked.connect(self._clicked)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._menu)
+        lay.addWidget(self.table, 1)
+        row = QHBoxLayout()
+        b = QPushButton("Refresh prices")
+        b.clicked.connect(self.refresh_prices.emit)
+        row.addWidget(b)
+        lay.addLayout(row)
+        self.current = None
+
+    def tickers(self) -> list[str]:
+        return [t for cik, t, _n, _u in self.store.companies() if t and not self._hidden(cik)]
+
+    def _hidden(self, cik: str) -> bool:
+        return bool((self.store.load_assumptions(cik, "watch") or {}).get("hidden"))
+
+    def reload(self, *_):
+        f = self.filter.text().strip().upper()
+        rows = []
+        for cik, ticker, name, _u in self.store.companies():
+            if self._hidden(cik) and cik != self.current:
+                continue
+            if f and f not in (ticker or "").upper() and f not in (name or "").upper():
+                continue
+            t = self.store.load_assumptions(cik, "targets") or {}
+            md = market.cached(ticker) if ticker else None
+            rows.append((cik, ticker or cik, name, md.price if md else None, t.get("buy_target"), t.get("price_target")))
+        self.table.setRowCount(len(rows))
+        for i, (cik, ticker, name, price, buy, target) in enumerate(rows):
+            s = status(price, buy, target)
+            cells = [ticker, f"{price:,.2f}" if price else "",
+                     f"{s['to_buy'] * 100:+.0f}%" if s["to_buy"] is not None else "",
+                     f"{s['upside'] * 100:+.0f}%" if s["upside"] is not None else ""]
+            for j, text in enumerate(cells):
+                it = QTableWidgetItem(text)
+                it.setFont(self.mono)
+                it.setData(Qt.UserRole, cik)
+                it.setToolTip(f"{name}\nBuy target: {f'${buy:,.2f}' if buy else 'not set'}"
+                              f"\nPrice target: {f'${target:,.2f}' if target else 'not set'}")
+                if j:
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if j == 0:
+                    it.setForeground(QBrush(QColor(theme.TEXT)))
+                if s["at_buy"]:
+                    it.setBackground(QBrush(QColor(theme.ACCENT_DIM)))
+                    it.setToolTip(it.toolTip() + "\nAt or below your buy target")
+                elif j in (2, 3) and text:
+                    it.setForeground(QBrush(QColor(theme.MUTED)))
+                self.table.setItem(i, j, it)
+            if cik == self.current:
+                self.table.selectRow(i)
+
+    def _clicked(self, row: int, _col: int):
+        it = self.table.item(row, 0)
+        if it and it.data(Qt.UserRole) != self.current:
+            self.open_ticker.emit(it.text())
+
+    def _menu(self, pos):
+        it = self.table.itemAt(pos)
+        if not it:
+            return
+        cik = it.data(Qt.UserRole)
+        hidden = self._hidden(cik)
+        m = QMenu(self)
+        act = m.addAction("Show in list again" if hidden else "Hide from list (keeps your work)")
+        if m.exec(self.table.viewport().mapToGlobal(pos)) == act:
+            self.store.save_assumptions(cik, "watch", {"hidden": not hidden})
+            self.reload()

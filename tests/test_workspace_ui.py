@@ -23,6 +23,7 @@ class FakeClient:
 @pytest.fixture
 def env(tmp_path, monkeypatch, rol_payload):
     monkeypatch.setenv("VALUEWORKBENCH_HOME", str(tmp_path))
+    monkeypatch.setenv("VALUEWORKBENCH_OFFLINE", "1")
     store = Store(tmp_path / "w.db")
     s = Settings(sec_user_agent="Test test@example.com")
     return store, s, FakeClient(rol_payload)
@@ -55,9 +56,16 @@ def test_window_populates(env, monkeypatch):
     app = QApplication.instance() or QApplication([])
     theme.apply(app)
     win = MainWindow()
+    store = win.store
     win.on_loaded(load_company("ROL", s, store, client=client, filings_fetcher=False))
     assert win.tree.topLevelItemCount() == 4
     assert win.tree.headerItem().text(win.tree.columnCount() - 1) == "LTM Sep-2026"
+    assert [win.tabs.tabText(i) for i in range(win.tabs.count())][:5] == \
+        ["OVERVIEW", "MOAT", "WHERE TO CARE", "CRITICAL FACTORS", "BUFFETT STYLE"]
+    assert win.watch.table.rowCount() == 1 and win.watch.table.item(0, 0).text() == "ROL"
+    win.t_buy.setValue(10.0)
+    win._save_targets()
+    assert store.load_assumptions("0000084839", "targets")["buy_target"] == 10.0
     win.detail_view()
     if os.environ.get("VWB_SCREENSHOT"):
         win.resize(1500, 900)
