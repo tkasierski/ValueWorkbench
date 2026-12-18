@@ -15,6 +15,8 @@ dependencies = [
   "edgartools>=4.0",
   "yfinance>=0.2.40",
   "pypdf>=4.0",
+  # Portfolio risk math, pinned to a reviewed commit of the owner's own repo (zip: no git needed on Windows)
+  "covariance-matrix @ https://github.com/tkasierski/covariancematrix/archive/b57a2119357e347508559c4c9a9fc3b84e1c3474.zip",
 ]
 
 [project.optional-dependencies]

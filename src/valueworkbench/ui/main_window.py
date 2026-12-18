@@ -321,7 +321,8 @@ class MainWindow(QMainWindow):
         self.chip_checks.setObjectName("Chip")
         self.chip_checks.setCursor(Qt.PointingHandCursor)
         lay.addWidget(self.chip_checks)
-        for text, slot, primary in [("Refresh from SEC", lambda: self.load(True), False),
+        for text, slot, primary in [("Portfolio", self.open_portfolio, False),
+                                    ("Refresh from SEC", lambda: self.load(True), False),
                                     ("Export to Excel", self.export, True),
                                     ("Settings", self.open_settings, False)]:
             b = QPushButton(text)
@@ -1142,6 +1143,30 @@ class MainWindow(QMainWindow):
         if path:
             export_workbook(self.data, path)
             self.statusBar().showMessage(f"Exported {path}")
+
+    def _cik_of(self, ticker: str):
+        return next((c for c, t, _n, _u in self.store.companies() if (t or "").upper() == ticker.upper()), None)
+
+    def open_portfolio(self):
+        if getattr(self, "portfolio", None) is None:
+            from .. import market as _m
+            from .portfolio_page import PortfolioPage
+
+            def target(t):
+                c = self._cik_of(t)
+                return (self.store.load_assumptions(c, "targets") or {}).get("price_target") if c else None
+
+            def status(t):
+                c = self._cik_of(t)
+                return (self.store.load_assumptions(c, "journal") or {}).get("status", "") if c else ""
+            self.portfolio = PortfolioPage(load_md=lambda t: _m.load(t, cik=self._cik_of(t)),
+                                           names=self.watch.tickers, targets=target, statuses=status)
+            self.portfolio.changed.connect(lambda b: self.store.save_assumptions("_global", "portfolio", b))
+            self.portfolio.resize(1600, 950)
+        self.portfolio.set_body(self.store.load_assumptions("_global", "portfolio"))
+        self.portfolio.show()
+        self.portfolio.raise_()
+        self.portfolio.refresh(fetch=False)
 
     def open_settings(self) -> bool:
         ok = SettingsDialog(self.settings, self).exec() == QDialog.Accepted
