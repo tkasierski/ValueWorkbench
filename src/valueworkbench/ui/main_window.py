@@ -30,6 +30,9 @@ from .overview_page import OverviewPage
 from .segments_page import SegmentsPage
 from .model_page import ModelPage
 from .moat_page import MoatPage
+from .ratios_page import RatiosPage
+from .comps_page import CompsPage
+from .summary_page import SummaryPage
 from .watchlist import Watchlist, status as target_status
 from .panels import LAYOUT_VERSION, PanelPage, layout_settings
 
@@ -38,7 +41,8 @@ STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
 # Tabs follow the order of the analysis: orient, judge the business, find what matters,
 # then value it, then write down the decision. Financials and Theoretical Loss are reference.
 FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", True), ("WHERE TO CARE", False), ("CRITICAL FACTORS", False),
-             ("BUFFETT STYLE", True), ("MODEL", True), ("JOURNAL", False),
+             ("BUFFETT STYLE", True), ("MODEL", True), ("RATIOS", True), ("COMPS", True), ("SUMMARY", True),
+             ("JOURNAL", False),
              ("FINANCIALS", True), ("THEORETICAL LOSS", False)]
 
 
@@ -170,7 +174,8 @@ class MainWindow(QMainWindow):
             self.tabs.addTab(name)
             self.tabs.setTabEnabled(i, enabled)
             if not enabled:
-                self.tabs.setTabToolTip(i, "Coming in a later phase")
+                # Kept in order for when they land, but hidden so the bar fits on one line.
+                self.tabs.setTabVisible(i, False)
         tabs_row = QWidget()
         tl = QHBoxLayout(tabs_row)
         tl.setContentsMargins(14, 0, 14, 0)
@@ -215,8 +220,14 @@ class MainWindow(QMainWindow):
         self.model.changed.connect(lambda body: self._save_analysis("model", body))
         self.model.versions.save_requested.connect(lambda note: self._save_version("model", note))
         self.model.versions.open_requested.connect(lambda body: self._open_version("model", body))
+        self.ratios = RatiosPage()
+        self.summary = SummaryPage()
+        self.comps = CompsPage(self._load_peer)
+        self.comps.changed.connect(lambda body: self._save_analysis("comps", body))
+        self.comps.copy_requested.connect(self._copy_peers)
         built = {"OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
-                 "MODEL": self.model, "MOAT": self.moat, "FINANCIALS": body}
+                 "MODEL": self.model, "MOAT": self.moat, "RATIOS": self.ratios, "COMPS": self.comps,
+                 "SUMMARY": self.summary, "FINANCIALS": body}
         for name, _ in FUNCTIONS:
             page = built.get(name)
             if page is None:
@@ -394,6 +405,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.save_layouts()
+        self.comps.wait()
         for name in ("_thread", "_mthread", "_pthread"):
             t = getattr(self, name, None)
             if t is not None and t.isRunning():
@@ -576,6 +588,10 @@ class MainWindow(QMainWindow):
         from .. import market as _m
         self.model.set_market(md.price if md else None, _m.five_year_beta(md))
         self._refresh_moat()
+        self.summary.set_market(md)
+        self.ratios.set_market(md)
+        self.comps.subject_md = md
+        self.comps.set_subject_market(md.price if md else None, _m.five_year_beta(md))
         self._show_target_status()
         self.watch.reload()
         self.statusBar().showMessage("Market data updated." if md else "Market data unavailable (offline?).")
@@ -583,8 +599,9 @@ class MainWindow(QMainWindow):
     def _save_analysis(self, analysis: str, body: dict):
         if self.data:
             self.store.save_assumptions(self.data.cik, analysis, body)
-            self._refresh_versions(analysis)
-            self._refresh_moat()
+            if analysis in ("model", "buffett"):
+                self._refresh_versions(analysis)
+                self._refresh_moat()
 
     def _refresh_moat(self):
         if not self.data:
@@ -596,6 +613,28 @@ class MainWindow(QMainWindow):
         if ltm and roic.get("ltm") is not None:
             by_period[ltm] = roic["ltm"]
         self.moat.set_data(self.data.statements, self.model.result, by_period)
+        self.ratios.set_data(self.data.statements, self.model.result)
+
+    def _load_peer(self, ticker: str):
+        from ..workspace import load_peer
+        return load_peer(ticker, self.settings)
+
+    def _peer_sources(self) -> list[tuple[str, str]]:
+        out = []
+        for cik, ticker, _n, _u in self.store.companies():
+            if self.data and cik == self.data.cik:
+                continue
+            if (self.store.load_assumptions(cik, "comps") or {}).get("peers"):
+                out.append((cik, ticker or cik))
+        return out
+
+    def _copy_peers(self, cik: str):
+        body = self.store.load_assumptions(cik, "comps") or {}
+        peers = list(body.get("peers", []))
+        other = next((t for c, t, _n, _u in self.store.companies() if c == cik), "")
+        if other and self.data and other != self.data.ticker:
+            peers.append(other)   # the other subject is itself a peer of this one
+        self.comps.set_peers(peers)
 
     def _refresh_versions(self, analysis: str):
         page = {"model": self.model, "buffett": self.buffett}[analysis]
@@ -642,6 +681,11 @@ class MainWindow(QMainWindow):
         self.model.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "model"))
         self.model.set_versions(self.store.versions(self.data.cik, "model"))
         self._refresh_moat()
+        self.summary.set_data(self.data.statements, self.data.profile)
+        self.comps.subject_md = None
+        self.comps.set_companies(self._peer_sources())
+        self.comps.set_subject(self.data.ticker or self.data.cik, self.data.statements,
+                               self.store.load_assumptions(self.data.cik, "comps"))
 
     def _switch_page(self, index: int):
         if index < self.pages.count():

@@ -75,6 +75,27 @@ def test_window_populates(env, monkeypatch):
     win._open_version("model", saved)
     assert win.model.a.overrides["growth_y1"] == 0.07
     assert win.moat.table.rowCount() > 0
+    assert "fiscal years" in win.moat.verdict.text()
+    # new tabs render without market data
+    assert win.ratios.r_table.rowCount() > 0 and win.ratios.s_table.rowCount() > 0
+    assert win.summary.m_table.rowCount() > 0
+    # comps: peer list saved for this company; transactions computed
+    from valueworkbench.workspace import Peer
+    win.comps.load_peer = lambda t: Peer(t, "1", t + " INC", win.data.statements, None)
+    win.comps._add_list(["ctas", "ecl"])
+    assert store.load_assumptions("0000084839", "comps")["peers"] == ["CTAS", "ECL"]
+    win.comps.wait()
+    for _ in range(50):
+        app.processEvents()
+        if len(win.comps.cache) == 2:
+            break
+    win.comps._peer_loaded(Peer("CTAS", "1", "CTAS INC", win.data.statements, None))
+    assert win.comps.g_table.rowCount() == 3 + 5   # subject + 2 peers + stats
+    win.comps._add_txn()
+    win.comps.t_table.item(0, 3).setText("1000")
+    win.comps.t_table.item(0, 4).setText("250")
+    assert store.load_assumptions("0000084839", "comps")["transactions"][0]["ev"] == "1000"
+    assert win.comps.t_table.item(0, 8).text() == "4.00x"
     win.t_buy.setValue(10.0)
     win._save_targets()
     assert store.load_assumptions("0000084839", "targets")["buy_target"] == 10.0
