@@ -39,6 +39,7 @@ from .documents_page import DocumentsPage
 from .factors_page import FactorsPage
 from .news_page import NewsPage
 from .journal_page import JournalPage
+from .notes_page import NotesPage
 from .ownership_page import OwnershipPage
 from .reverse_dcf_page import ReverseDcfPage
 from ..analysis.reverse_dcf import RdcfInputs
@@ -51,7 +52,7 @@ STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
 # then value it, then write down the decision. Financials and Theoretical Loss are reference.
 FUNCTIONS = [("OVERVIEW", True), ("SEGMENTS", True), ("MOAT", True), ("MANAGEMENT", True), ("OWNERSHIP", True), ("WHERE TO CARE", True), ("CRITICAL FACTORS", True),
              ("BUFFETT STYLE", True), ("MODEL", True), ("REVERSE DCF", True), ("RATIOS", True), ("COMPS", True), ("SUMMARY", True), ("DOCUMENTS", True), ("NEWS", True),
-             ("JOURNAL", True),
+             ("NOTES", True), ("JOURNAL", True),
              ("FINANCIALS", True), ("THEORETICAL LOSS", False)]
 
 
@@ -263,7 +264,8 @@ class MainWindow(QMainWindow):
         self.journal.changed.connect(lambda body: self._save_analysis("journal", body))
         self.journal.entry_added.connect(self._add_journal_entry)
         self.journal.flags_changed.connect(self._journal_flags)
-        built = {"JOURNAL": self.journal, "OWNERSHIP": self.own, "REVERSE DCF": self.rdcf, "NEWS": self.news, "DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
+        self.notes_page = NotesPage(self.store)
+        built = {"NOTES": self.notes_page, "JOURNAL": self.journal, "OWNERSHIP": self.own, "REVERSE DCF": self.rdcf, "NEWS": self.news, "DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
                  "MODEL": self.model, "MOAT": self.moat, "RATIOS": self.ratios, "COMPS": self.comps,
                  "SUMMARY": self.summary, "FINANCIALS": body}
         for name, _ in FUNCTIONS:
@@ -443,6 +445,7 @@ class MainWindow(QMainWindow):
                 page.save_layout()
 
     def closeEvent(self, event):
+        self.notes_page.flush()
         self.save_layouts()
         self.comps.wait()
         for name in ("_thread", "_mthread", "_pthread"):
@@ -850,6 +853,7 @@ class MainWindow(QMainWindow):
                           self.data.segments, self._ke())
         self.wtc.set_versions(self.store.versions(self.data.cik, "where_to_care"))
         self.factors.set_data(self.store.load_assumptions(self.data.cik, "factors"))
+        self.notes_page.set_company(self.data.cik, self.store.load_assumptions(self.data.cik, "notes"))
         self.journal.set_data(self.store.load_assumptions(self.data.cik, "journal"),
                               self.store.notes(self.data.cik, "journal"))
         self.own.set_company(self.data.cik, self.data.ticker, self.data.name, self.data.filings,
