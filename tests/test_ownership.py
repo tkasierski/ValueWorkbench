@@ -94,4 +94,4 @@ def test_rate_limiter_spaces_requests():
     t0 = _t.monotonic()
     for _ in range(11):
         lim.wait()
-    assert _t.monotonic() - t0 >= 0.19
+    assert _t.monotonic() - t0 >= 0.15     # 10 gaps of 20 ms; Windows sleep granularity is ~15 ms
