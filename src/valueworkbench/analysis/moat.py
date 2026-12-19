@@ -137,28 +137,38 @@ def band(s: float) -> str:
 
 
 def gates(card: dict, s: float, eff: dict) -> list[str]:
-    """Warnings only. Each names the trigger and the level the research suggests not to exceed."""
+    """Warnings only (your score is never capped). Each says which of your grades triggered it, why
+    it matters, and the most the research suggests a score should be with that grade."""
     w = []
     gr = card["grades"]
+    name = {c[0]: c[3] for c in CRITERIA}
+
+    def g(k):
+        return f"{name[k]} ({k}) graded {eff[k]} of 5"
 
     def warn(level, text):
         if s > level:
-            w.append(f"{text} Sources suggest {level} or less.")
+            w.append(f"{text} With that, the research suggests a moat score of {level} or less; yours is "
+                     f"{s:.0f}. A warning only: your score isn't capped.")
     if eff["P1"] is not None and eff["P1"] <= 1:
         lvl = 55 if card.get("emerging") and card.get("emerging_why", "").strip() else 40
-        warn(lvl, f"No proof: P1 = {eff['P1']}" + (" (emerging moat noted)." if lvl == 55 else "."))
+        warn(lvl, f"No proof yet: {g('P1')}" + (" (you noted an emerging moat)." if lvl == 55 else
+                                                 ", so the numbers don't show excess returns."))
     if eff["M1"] is not None and eff["M1"] <= 1:
-        warn(35, f"No mechanism: M1 = {eff['M1']}.")
+        warn(35, f"No clear mechanism: {g('M1')}, so you couldn't name what keeps rivals out.")
     if eff["T2"] is not None and eff["T2"] <= 1:
-        warn(35 if eff["T2"] == 0 else 50, f"Disruption: T2 = {eff['T2']}.")
+        warn(35 if eff["T2"] == 0 else 50,
+             f"Disruption risk: {g('T2')}, meaning a substitute or new business model "
+             + ("is already taking share." if eff["T2"] == 0 else "is a real threat."))
     if eff["J2"] is not None and eff["J2"] <= 1:
-        warn(75, f"Eroding: J2 = {eff['J2']}.")
+        warn(75, f"Eroding moat: {g('J2')}, so the advantage is shrinking.")
     low = [k for k in ("P1", "M1", "T2") if gr[k].get("conf") == "Low"]
     if s >= 80 and not (eff["P1"] >= 4 and eff["M1"] >= 4 and eff["T2"] >= 3 and not low):
-        w.append("Wide gate: 80+ needs P1 4+ (10+ years of data), M1 4+, T2 3+, none Low confidence. "
-                 "Sources suggest 79 or less.")
+        w.append(f"Wide-moat check: 80+ usually needs {name['P1']} 4+ (10+ years of data), {name['M1']} 4+, "
+                 f"{name['T2']} 3+, none at Low confidence. The research suggests 79 or less; a warning only.")
     if s >= 90 and not (eff["M2"] >= 3 and eff["M3"] >= 4):
-        w.append("Exceptional gate: 90+ also needs M2 3+ and M3 4+. Sources suggest 89 or less.")
+        w.append(f"Exceptional check: 90+ also needs {name['M2']} 3+ and {name['M3']} 4+. "
+                 "The research suggests 89 or less; a warning only.")
     return w
 
 

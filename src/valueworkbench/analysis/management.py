@@ -15,7 +15,7 @@ Named-executive pay is typed in from the proxy (the Summary Compensation Table i
 from __future__ import annotations
 
 import math
-from datetime import date
+from datetime import date, timedelta
 
 from ..edgar.statements import StatementSet
 
@@ -123,9 +123,40 @@ def acquisitions(st: StatementSet) -> dict:
             "goodwill_pct": gw, "years": len(fys)}
 
 
+def _year_prices(md, start: date, end: date):
+    """(as traded, split-adjusted) daily closes for the fiscal year, only when the price history covers the
+    whole year (it is 10 years long, so the oldest fiscal year is usually only partly covered)."""
+    if md is None or not md.raw_daily:
+        return None
+    days = sorted(d for d in md.raw_daily if start.isoformat() < d <= end.isoformat())
+    if not days or date.fromisoformat(days[0]) > start + timedelta(days=20) \
+            or date.fromisoformat(days[-1]) < end - timedelta(days=12):
+        return None
+
+    def factor(d):
+        f = 1.0
+        for sd, ratio in (md.splits or {}).items():
+            if sd > d and ratio:
+                f *= ratio
+        return f
+    # Yahoo's closes are already split-adjusted (today's basis); as traded = adjusted x later splits
+    adj = [md.raw_daily[d] for d in days]
+    raw = [md.raw_daily[d] * factor(d) for d in days]
+    return raw, adj
+
+
+# The tagged count can't be the shares bought if it implies a price this far outside the year's range.
+IMPLAUSIBLE_HI, IMPLAUSIBLE_LO = 1.3, 0.7
+
+
 def buyback_quality(st: StatementSet, md=None) -> list[dict]:
     """Average price paid = $ spent / shares repurchased, vs that fiscal year's trading range.
-    The range is put on the same share basis as the reported count (later 10-Ks restate for splits)."""
+    The range is put on the same share basis as the reported count (later 10-Ks restate for splits).
+
+    Some companies tag a different count under the repurchase tags (ZTS's TreasuryStockSharesAcquired is about
+    a quarter of the shares it bought: $300mm / 1.7mm = $175 a share in a $40-54 year). When the implied price
+    is far outside the range in most years that can be checked, the count is treated as unreliable for every
+    year: shares are then estimated at the year's average price and no average price paid is shown."""
     out = []
     for p in [p for p in st.periods if p.kind == "FY"]:
         spent, n = _v(st, "Buybacks", p.label), _v(st, "SharesRepurchased", p.label)
@@ -134,40 +165,61 @@ def buyback_quality(st: StatementSet, md=None) -> list[dict]:
         paid = spent / n
         lo = hi = avg = None
         basis = ""
-        if md is not None and md.raw_daily:
-            start = date(p.end.year - 1, p.end.month, min(p.end.day, 28)).isoformat()
-            end = p.end.date().isoformat()
-            days = sorted(d for d in md.raw_daily if start < d <= end)
-            if days:
-                def factor(d):
-                    f = 1.0
-                    for sd, ratio in md.splits.items():
-                        if sd > d and ratio:
-                            f *= ratio
-                    return f
-                raw = [md.raw_daily[d] for d in days]
-                adj = [md.raw_daily[d] / factor(d) for d in days]
-                mid = lambda xs: (min(xs) + max(xs)) / 2
-                use = adj if abs(math.log(paid / mid(adj))) < abs(math.log(paid / mid(raw))) else raw
-                basis = "split-adjusted" if use is adj and adj != raw else "as traded"
-                lo, hi, avg = min(use), max(use), sum(use) / len(use)
-        pos = (paid - lo) / (hi - lo) if lo is not None and hi and hi > lo else None
-        out.append({"label": p.label, "spent": spent, "shares": n, "paid": paid, "low": lo, "high": hi, "avg": avg,
-                    "position": pos, "basis": basis,
-                    "flag": ("Paid above the year's high: the $ likely includes other payments (e.g. tax withholding)"
-                             if pos is not None and pos > 1.02 else
-                             "Bought near the year's high" if pos is not None and pos > 0.75 else "")})
+        start = date(p.end.year - 1, p.end.month, min(p.end.day, 28))
+        px = _year_prices(md, start, p.end.date())
+        if px:
+            raw, adj = px
+            mid = lambda xs: (min(xs) + max(xs)) / 2
+            use = adj if abs(math.log(paid / mid(adj))) < abs(math.log(paid / mid(raw))) else raw
+            basis = "split-adjusted" if use is adj and adj != raw else "as traded"
+            lo, hi, avg = min(use), max(use), sum(use) / len(use)
+        elif md is not None and md.raw_daily:
+            basis = f"price history starts {min(md.raw_daily)}: no full-year range"
+        ok = None if hi is None else IMPLAUSIBLE_LO * lo <= paid <= IMPLAUSIBLE_HI * hi
+        out.append({"label": p.label, "spent": spent, "shares": n, "reported_shares": n, "paid": paid,
+                    "low": lo, "high": hi, "avg": avg, "basis": basis, "count_ok": ok, "estimated": False,
+                    "detail": ""})
+    checked = [b for b in out if b["count_ok"] is not None]
+    series_bad = len(checked) >= 2 and sum(1 for b in checked if not b["count_ok"]) > len(checked) / 2
+    for b in out:
+        bad = b["count_ok"] is False or (series_bad and b["count_ok"] is None)
+        if bad:
+            b["count_ok"] = False
+            implied = b["paid"]
+            b["paid"] = None
+            b["shares"] = b["spent"] / b["avg"] if b["avg"] else None
+            b["estimated"] = b["shares"] is not None
+            rng = f" vs a ${b['low']:,.0f}-{b['high']:,.0f} range" if b["high"] else ""
+            b["flag"] = (f"Tagged count implies ${implied:,.0f}/share: not the shares bought; "
+                         + ("estimated at the year's average price" if b["estimated"] else "no full-year prices to estimate"))
+            b["detail"] = (f"The tagged count ({b['reported_shares'] / 1e6:,.1f}mm) implies ${implied:,.2f} a share{rng}"
+                           + ("" if b["high"] else " (and in most other years it is far outside the year's range)")
+                           + ". It can't be the shares bought: often it is the count net of shares reissued to "
+                           "employees, or only one programme. "
+                           + (f"Estimated ~{b['shares'] / 1e6:,.1f}mm at the year's average price."
+                              if b["estimated"] else "No full-year price history to estimate from."))
+            b["position"] = None
+            continue
+        pos = (b["paid"] - b["low"]) / (b["high"] - b["low"]) if b["low"] is not None and b["high"] and \
+            b["high"] > b["low"] else None
+        b["position"] = pos
+        b["flag"] = ("Paid above the year's high: the $ likely includes other payments (e.g. tax withholding)"
+                     if pos is not None and pos > 1.02 else
+                     "Paid below the year's low: check the count and the $" if pos is not None and pos < -0.02 else
+                     "Bought near the year's high" if pos is not None and pos > 0.75 else "")
     return out
 
 
 def dilution(st: StatementSet, buybacks: list[dict] | None = None) -> list[dict]:
     """Gross shares issued (mostly comp) = change in shares outstanding + shares bought back."""
-    paid = {b["label"]: b["paid"] for b in (buybacks or [])}
+    paid = {b["label"]: b["paid"] or b["avg"] for b in (buybacks or []) if b["paid"] or b["avg"]}
+    # where the tagged count was found unreliable, use the estimate (or nothing) rather than the tag
+    est = {b["label"]: b["shares"] for b in (buybacks or []) if b.get("count_ok") is False}
     out = []
     for lab in st.fy_labels(include_lookback=False):
         prior = st.prior_fy(lab)
         s1, s0 = _v(st, "SharesOutstanding", lab), (_v(st, "SharesOutstanding", prior) if prior else None)
-        rep = _v(st, "SharesRepurchased", lab) or 0.0
+        rep = (est[lab] if lab in est else _v(st, "SharesRepurchased", lab)) or 0.0
         sbc, rev, ni, fcf = _v(st, "SBC", lab), _v(st, "Revenue", lab), _v(st, "NetIncome", lab), _v(st, "FCF", lab)
         issued = (s1 - s0 + rep) if s1 is not None and s0 is not None else None
         offset = min(rep, max(issued, 0.0)) if issued is not None else None

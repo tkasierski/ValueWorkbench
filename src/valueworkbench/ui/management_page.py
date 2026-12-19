@@ -4,12 +4,15 @@ The summary score only adds up your grades: nothing on this tab is auto-graded."
 from __future__ import annotations
 
 import pandas as pd
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFormLayout, QGridLayout, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
+from ..analysis import accruals as A
 from ..analysis import management as G
 from ..analysis import scores
 from . import grid, theme
@@ -97,14 +100,15 @@ class GradeRow(QWidget):
 
 
 class ManagementPage(PanelPage):
-    page_key = "management"
+    page_key = "management_v2"   # v2: grades fill the width; accruals tab
     changed = Signal(dict)
 
     def __init__(self):
         super().__init__()
         self.mono = theme.mono_font(10)
         self.mg = G.blank()
-        self.st = self.md = self.buffett = self.filings = None
+        self.st = self.md = self.buffett = self.filings = self.facts = None
+        self._acc_q = None
         self.model_history = []
         self._loading = False
         self._timer = QTimer(self)
@@ -127,14 +131,16 @@ class ManagementPage(PanelPage):
         ac, al = card()
         self.acq_text = grid.note("", theme.TEXT)
         al.addWidget(self.acq_text)
-        self.bb = grid.table(stick_right=True)
+        self.bb = grid.table()   # rows are years here: keep the numbers in view, not the notes
         al.addWidget(self.bb, 1)
         al.addWidget(grid.note("Average price paid = $ spent / shares repurchased, against that fiscal year's "
-                               "trading range (put on the same split basis as the reported share count). "
-                               "Position 0% = bought at the low, 100% = at the high."))
-        p_alloc = self.add_panel("allocation", "CAPITAL ALLOCATION RECORD", ac, below=p_cash)
+                               "trading range (put on the same split basis as the reported share count; years the "
+                               "10-year price history only partly covers get no range). Where in range: 0% = bought "
+                               "at the low, 100% = at the high. When the tagged count implies a price far outside the "
+                               "range, it isn't the shares bought: shares are then estimated (~) at the year's "
+                               "average price."))
 
-        # grades
+        # grades: fills the panel's width; criteria flow into two columns when there is room
         gc, gl = card()
         inner = QWidget()
         inner.setStyleSheet("background: transparent;")
@@ -147,27 +153,36 @@ class ManagementPage(PanelPage):
             "Read the comp group's commentary too: how does each team talk about share, margins, pricing? "
             "Whose story do the numbers back?", theme.AMBER))
         self.grade_rows = {}
+        sections = []
         for p, plabel, _w in G.PILLARS:
+            sec = QWidget()
+            sec.setStyleSheet("background: transparent;")
+            sl = QVBoxLayout(sec)
+            sl.setContentsMargins(0, 0, 0, 0)
             h = QLabel(plabel.upper())
             h.setStyleSheet(f"color: {theme.AMBER}; font-weight: 700; letter-spacing: 1px; background: transparent; "
                             f"border-bottom: 1px solid {theme.BORDER}; padding-top: 8px;")
-            il.addWidget(h)
+            sl.addWidget(h)
             for k, pk, label, hint in G.CRITERIA:
                 if pk != p:
                     continue
                 r = GradeRow(k, label, hint)
                 r.edited.connect(self._edited)
                 self.grade_rows[k] = r
-                il.addWidget(r)
+                sl.addWidget(r)
             if p == "integrity":
                 self.red_on = QCheckBox("Integrity red flag (your call)")
                 self.red_on.setStyleSheet(f"color: {theme.RED}; background: transparent;")
                 self.red_on.toggled.connect(self._edited)
-                il.addWidget(self.red_on)
+                sl.addWidget(self.red_on)
                 self.red_note = QLineEdit()
                 self.red_note.setPlaceholderText("What it is (shown next to the score)")
                 self.red_note.editingFinished.connect(self._edited)
-                il.addWidget(self.red_note)
+                sl.addWidget(self.red_note)
+            sl.addStretch()
+            sections.append(sec)
+        self.grade_flow = ColumnFlow(sections)
+        il.addWidget(self.grade_flow)
         self.verdict = QPlainTextEdit()
         self.verdict.setPlaceholderText("Your one-line verdict on management")
         self.verdict.setMaximumHeight(70)
@@ -183,9 +198,9 @@ class ManagementPage(PanelPage):
         sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         sc.setStyleSheet("QScrollArea { border: none; background: transparent; }")
         gl.addWidget(sc)
-        gc.setMinimumWidth(400)
-        gc.setMaximumWidth(520)
+        gc.setMinimumWidth(340)
         p_gr = self.add_panel("grades", "YOUR SCORE AND GRADES (0-5)", gc, right_of=p_cash)
+        p_alloc = self.add_panel("allocation", "CAPITAL ALLOCATION RECORD", ac, below=p_cash)
 
         # pay & dilution
         pc, pl = card()
@@ -240,17 +255,48 @@ class ManagementPage(PanelPage):
                                "Ownership panel."))
         vl.addStretch()
         p_gov = self.add_panel("governance", "GOVERNANCE", vc, below=p_gr)
+
+        # accruals
+        xc, xl = card()
+        top = QHBoxLayout()
+        self.acc_mode = QComboBox()
+        self.acc_mode.addItems(["Annual", "Quarterly"])
+        self.acc_mode.setToolTip("Annual: each fiscal year from the statements. Quarterly: each fiscal quarter from "
+                                 "the 10-Q facts (income and cash flow de-cumulated from year-to-date figures).")
+        self.acc_mode.currentIndexChanged.connect(self.render_accruals)
+        top.addWidget(QLabel("Basis"))
+        top.addWidget(self.acc_mode)
+        top.addStretch()
+        xl.addLayout(top)
+        self.acc_sum = grid.note("", theme.TEXT)
+        xl.addWidget(self.acc_sum)
+        self.acc_chart = AccrualsChart()
+        xl.addWidget(self.acc_chart, 1)
+        self.acc_table = grid.table(stick_right=True)
+        xl.addWidget(self.acc_table, 1)
+        self.acc_note = grid.note("")
+        xl.addWidget(self.acc_note)
+        xl.addWidget(grid.note(
+            "NOA = (total assets - cash & ST investments) - (total liabilities - total debt). Balance-sheet method = "
+            "change in NOA / average NOA; cash-flow method = (net income - CFO - CFI) / average NOA. Higher = more "
+            "of earnings is accruals rather than cash = lower earnings quality. Acquisitions raise both; buying or "
+            "selling securities moves CFI, so cash-rich companies swing in the cash-flow method. Evidence for your "
+            "accounting grade, not a grade."))
+        p_accr = self.add_panel("accruals", "ACCRUALS", xc, below=p_gr)
         self.tabifyDockWidget(p_pay, p_acct)
+        self.tabifyDockWidget(p_pay, p_accr)
         self.tabifyDockWidget(p_pay, p_gov)
         p_pay.raise_()
-        self.resizeDocks([p_cash, p_gr], [1000, 520], Qt.Horizontal)
-        self.resizeDocks([p_gr, p_pay], [560, 330], Qt.Vertical)
+        self.resizeDocks([p_cash, p_gr], [900, 900], Qt.Horizontal)
+        self.resizeDocks([p_cash, p_alloc], [430, 430], Qt.Vertical)
+        self.resizeDocks([p_gr, p_pay], [600, 300], Qt.Vertical)
         self.finish_layout()
         self.render_score()
 
     # ----- data -----
-    def set_data(self, statements, body, buffett=None, filings=None, model_history=None):
-        self.st, self.buffett, self.filings = statements, buffett, filings
+    def set_data(self, statements, body, buffett=None, filings=None, model_history=None, facts=None):
+        self.st, self.buffett, self.filings, self.facts = statements, buffett, filings, facts
+        self._acc_q = None
         self.model_history = model_history or []
         self.mg = G.normalize(body)
         self._loading = True
@@ -412,21 +458,31 @@ class ManagementPage(PanelPage):
         self.acq_text.setText("\n".join(lines))
         self.render_buybacks()
         self.render_flags()
+        self.render_accruals()
 
     def render_buybacks(self):
         if self.st is None:
             return
         bq = G.buyback_quality(self.st, self.md)
-        cols = ["Spent ($mm)", "Shares (mm)", "Avg paid", "Year low", "Year high", "Position", ""]
+        cols = ["Spent ($mm)", "Shares (mm)", "Avg paid", "Year low", "Year high", "Where in range", ""]
         grid.reset(self.bb, [b["label"] for b in bq], cols)
         for i, b in enumerate(bq):
-            vals = [(grid.fmt(b["spent"], "$"), None), (grid.fmt(b["shares"], "$"), None),
-                    (f"${b['paid']:,.2f}", theme.TEXT), (f"${b['low']:,.2f}" if b["low"] else "", theme.MUTED),
-                    (f"${b['high']:,.2f}" if b["high"] else "", theme.MUTED),
-                    (grid.fmt(b["position"], "%"), theme.AMBER if b["flag"] else None), (b["flag"], theme.AMBER)]
-            for j, (t, c) in enumerate(vals):
-                self.bb.setItem(i, j, grid.item(t, self.mono if j < 6 else None, color=c, right=j < 6,
-                                                tip=f"Range basis: {b['basis']}" if b["basis"] else ""))
+            pos = b["position"]
+            where = ("" if pos is None else "above high" if pos > 1.02 else "below low" if pos < -0.02
+                     else f"{min(max(pos, 0), 1) * 100:,.0f}%")
+            shares = ("~" + grid.fmt(b["shares"], "$") if b["estimated"] else grid.fmt(b["shares"], "$"))
+            tip_sh = (f"Estimated: $ spent / the year's average price. The tagged count was "
+                      f"{b['reported_shares'] / 1e6:,.1f}mm." if b["count_ok"] is False else "")
+            vals = [(grid.fmt(b["spent"], "$"), None, ""), (shares, theme.AMBER if b["count_ok"] is False else None, tip_sh),
+                    (f"${b['paid']:,.2f}" if b["paid"] else "n/a", theme.TEXT if b["paid"] else theme.MUTED, tip_sh),
+                    (f"${b['low']:,.2f}" if b["low"] else "", theme.MUTED, ""),
+                    (f"${b['high']:,.2f}" if b["high"] else "", theme.MUTED, ""),
+                    (where, theme.AMBER if b["flag"] else None,
+                     "Where the average price paid sits in the year's low-high range: 0% = at the low, 100% = at the high."),
+                    (b["flag"], theme.AMBER, b["detail"] or b["flag"])]
+            for j, (t, c, tip) in enumerate(vals):
+                tip = "\n".join(x for x in (tip, f"Range basis: {b['basis']}" if b["basis"] else "") if x)
+                self.bb.setItem(i, j, grid.item(t, self.mono if j < 6 else None, color=c, right=j < 6, tip=tip))
         theme.fit_columns(self.bb)
         if not bq:
             grid.reset(self.bb, ["—"], ["Buyback prices"])
@@ -458,6 +514,53 @@ class ManagementPage(PanelPage):
                                                "found" if self.filings else "Filing index not loaded (refresh from SEC)",
                                                color=theme.MUTED, right=False))
         theme.fit_columns(self.flags)
+
+    # ----- accruals -----
+    def _leases_in_debt(self):
+        cells = [c for (k, _l), c in self.st.cells.items() if k == "TotalDebt"] if self.st is not None else []
+        return any("OperatingLeasesCurrent" in (c.derived_from or []) for c in cells)
+
+    def render_accruals(self, *_):
+        if self.st is None:
+            return
+        quarterly = self.acc_mode.currentIndex() == 1
+        if quarterly:
+            if self._acc_q is None:
+                self._acc_q = A.quarterly(self.facts, include_leases_in_debt=self._leases_in_debt())
+            rows, notes = self._acc_q["rows"], list(self._acc_q["notes"])
+            spans, trend_n, flat, unit = (4, 12), 8, 0.0025, "Q"
+            notes.append("Quarterly ratios cover one quarter (not annualised); the balance-sheet method is seasonal "
+                         "for many companies. Averages: last 4 and 12 quarters; trend: last 8.")
+        else:
+            rows = A.annual(self.st)
+            notes = sorted({n for r in rows for n in r["notes"]})
+            notes = [f"Assumed: {', '.join(notes)}."] if notes else []
+            spans, trend_n, flat, unit = (3, 5), 5, 0.005, "Y"
+        lines = []
+        for key, name in (("bs", "Balance-sheet"), ("cf", "Cash-flow")):
+            sm = A.summary(rows, key, spans, trend_n, flat)
+            av = "  ".join(f"{n}{unit} avg {grid.fmt(sm['avg'][n], '%') or 'n/a'}" for n in spans)
+            lines.append(f"{name} method: latest {grid.fmt(sm['last'], '%') or 'n/a'}   {av}   "
+                         f"trend {A.trend_text(sm['trend'])}")
+        self.acc_sum.setText("\n".join(lines))
+        self.acc_note.setText(" ".join(notes))
+        spec = [("NOA, beginning ($mm)", "noa_begin", "$"), ("NOA, end ($mm)", "noa_end", "$"),
+                ("Average NOA ($mm)", "avg_noa", "$"), ("Net income ($mm)", "ni", "$"), ("CFO ($mm)", "cfo", "$"),
+                ("CFI ($mm)", "cfi", "$"), ("Accruals ratio, balance-sheet method", "bs", "%"),
+                ("Accruals ratio, cash-flow method", "cf", "%")]
+        grid.reset(self.acc_table, [x[0] for x in spec], [r["label"] for r in rows])
+        for j, r in enumerate(rows):
+            for i, (_l, k, kind) in enumerate(spec):
+                tip = ""
+                if quarterly and k in ("ni", "cfo", "cfi"):
+                    how = r["how"][{"ni": "NetIncome", "cfo": "CFO", "cfi": "CFI"}[k]]
+                    tip = {"filed": "Quarter as filed", "YTD": "Year-to-date minus the prior year-to-date"}.get(how, "")
+                self.acc_table.setItem(i, j, grid.item(grid.fmt(r.get(k), kind), self.mono, bold=kind == "%",
+                                                       color=theme.TEXT if kind == "%" else theme.MUTED, tip=tip))
+        theme.fit_columns(self.acc_table)
+        labels = [r["label"].replace("Q ", "") for r in rows]
+        self.acc_chart.set_data(labels, [("Balance-sheet method", [r["bs"] for r in rows], theme.ACCENT),
+                                         ("Cash-flow method", [r["cf"] for r in rows], theme.BLUE)])
 
     def _open_flag(self, row, col):
         it = self.flags.item(row, col)
@@ -510,3 +613,103 @@ class ManagementPage(PanelPage):
 def theme_brush(c):
     from PySide6.QtGui import QBrush, QColor
     return QBrush(QColor(c))
+
+
+class ColumnFlow(QWidget):
+    """Lays its sections out in one column, or two when there is room, so a wide panel is used."""
+
+    TWO_AT = 700
+
+    def __init__(self, sections):
+        super().__init__()
+        self.setStyleSheet("background: transparent;")
+        self.sections = sections
+        self.lay = QGridLayout(self)
+        self.lay.setContentsMargins(0, 0, 0, 0)
+        self.lay.setHorizontalSpacing(28)
+        self.cols = 0
+        self._place(1)
+
+    def _place(self, cols):
+        if cols == self.cols:
+            return
+        self.cols = cols
+        for sec in self.sections:
+            self.lay.removeWidget(sec)
+        # two columns: fill down the left column first, keeping the pillars in order
+        per = -(-len(self.sections) // cols)
+        for i, sec in enumerate(self.sections):
+            self.lay.addWidget(sec, i % per, i // per)
+        for c in range(2):
+            self.lay.setColumnStretch(c, 1 if c < cols else 0)
+
+    def resizeEvent(self, e):
+        self._place(2 if e.size().width() >= self.TWO_AT else 1)
+        super().resizeEvent(e)
+
+
+class AccrualsChart(QWidget):
+    """Both accruals ratios by period, with a zero line. Same look as the other line charts."""
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumHeight(150)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.labels, self.lines = [], []
+
+    def set_data(self, labels, lines):
+        self.labels, self.lines = list(labels), lines
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect().adjusted(48, 22, -52, -20))
+        vals = [v for _n, ys, _c in self.lines for v in ys if v is not None]
+        n = len(self.labels)
+        if n < 2 or not vals:
+            p.setPen(QColor(theme.FAINT))
+            p.drawText(self.rect(), Qt.AlignCenter, "Not enough periods yet")
+            return
+        lo, hi = min(vals + [0.0]), max(vals + [0.0])
+        pad = (hi - lo) * 0.08 or 0.01
+        lo, hi = lo - pad, hi + pad
+        x_of = lambda i: r.left() + i / (n - 1) * r.width()
+        y_of = lambda v: r.bottom() - (v - lo) / (hi - lo) * r.height()
+        p.setFont(theme.mono_font(8))
+        for k in range(5):
+            v = lo + (hi - lo) * k / 4
+            y = y_of(v)
+            p.setPen(QPen(QColor(theme.BORDER), 1, Qt.DotLine))
+            p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
+            p.setPen(QColor(theme.FAINT))
+            p.drawText(QRectF(0, y - 7, r.left() - 6, 14), Qt.AlignRight | Qt.AlignVCenter, f"{v * 100:.0f}%")
+        p.setPen(QPen(QColor(theme.MUTED), 1))
+        p.drawLine(QPointF(r.left(), y_of(0)), QPointF(r.right(), y_of(0)))
+        lx = r.left()
+        for name, ys, color in self.lines:
+            path, started, last = QPainterPath(), False, None
+            for i, v in enumerate(ys):
+                if v is None:
+                    started = False
+                    continue
+                pt = QPointF(x_of(i), y_of(v))
+                path.lineTo(pt) if started else path.moveTo(pt)
+                started, last = True, v
+            p.setPen(QPen(QColor(color), 2 if color == theme.ACCENT else 1.6))
+            p.drawPath(path)
+            p.setBrush(QColor(color))
+            for i, v in enumerate(ys):
+                if v is not None:
+                    p.drawEllipse(QPointF(x_of(i), y_of(v)), 2, 2)
+            p.setBrush(Qt.NoBrush)
+            if last is not None:
+                p.drawText(QPointF(r.right() + 5, y_of(last) + 4), f"{last * 100:.1f}%")
+            p.drawText(QPointF(lx, 14), f"— {name}")
+            lx += p.fontMetrics().horizontalAdvance(f"— {name}") + 18
+        p.setPen(QColor(theme.FAINT))
+        step = max(1, -(-n // 10))
+        for i in range(0, n, step):
+            t = self.labels[i]
+            w = p.fontMetrics().horizontalAdvance(t)
+            p.drawText(QPointF(min(max(x_of(i) - w / 2, 0), self.width() - w), r.bottom() + 15), t)
