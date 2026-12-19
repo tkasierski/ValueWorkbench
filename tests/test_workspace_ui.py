@@ -107,6 +107,18 @@ def test_window_populates(env, monkeypatch):
     win.t_buy.setValue(10.0)
     win._save_targets()
     assert store.load_assumptions("0000084839", "targets")["buy_target"] == 10.0
+    # full Excel book: every tab, live formulas pointing at Financials
+    from valueworkbench.excel_book import export_full
+    import openpyxl
+    book = openpyxl.load_workbook(export_full(store.root / "book.xlsx" if hasattr(store, "root") else
+                                              os.path.join(os.environ["VALUEWORKBENCH_HOME"], "book.xlsx"),
+                                              win.data, win.export_context()))
+    for sheet in ("Financials", "Buffett Style", "Model (DCF)", "Ratios", "Theoretical Loss", "Comps", "Targets", "EDGAR_Raw"):
+        assert sheet in book.sheetnames
+    formulas = [c.value for row in book["Buffett Style"].iter_rows() for c in row
+                if isinstance(c.value, str) and c.value.startswith("=")]
+    assert len(formulas) > 50 and any("Financials!" in f for f in formulas)
+    assert any(isinstance(c.value, str) and "WACC" in c.value for row in book["Model (DCF)"].iter_rows() for c in row)
     # panels: hide one, close, reopen: layout is remembered; reset brings it back
     from valueworkbench.ui.panels import layout_settings
     risk = [d for d in win.overview.panels if d.objectName() == "overview.risk"][0]

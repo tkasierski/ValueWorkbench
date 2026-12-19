@@ -1518,11 +1518,57 @@ class MainWindow(QMainWindow):
     def export(self):
         if not self.data:
             return
-        default = f"{self.data.ticker or self.data.cik}_edgar.xlsx"
+        default = f"{self.data.ticker or self.data.cik}_workbench.xlsx"
         path, _ = QFileDialog.getSaveFileName(self, "Export to Excel", default, "Excel (*.xlsx)")
         if path:
-            export_workbook(self.data, path)
-            self.statusBar().showMessage(f"Exported {path}")
+            from ..excel_book import export_full
+            try:
+                export_full(path, self.data, self.export_context())
+                self.statusBar().showMessage(f"Exported every tab to {path}")
+            except Exception as e:  # never lose the export over one sheet: fall back to the data-only book
+                export_workbook(self.data, path)
+                self.statusBar().showMessage(f"Full export failed ({e}); saved the financials only to {path}")
+
+    def export_context(self) -> dict:
+        """Everything the Excel book needs from the live pages and saved work."""
+        from ..edgar import segments as S
+        cik = self.data.cik
+        ctx = {"buffett_a": self.buffett.a, "buffett_res": self.buffett.result,
+               "model_a": self.model.a, "model_res": self.model.result,
+               "tl_sugg": self.tloss.sugg, "tl_inp": self.tloss.inputs, "tl_res": getattr(self.tloss, "res", None)}
+        seg = getattr(self.segments, "seg", None)
+        frames = []
+        if seg is not None and not seg.empty:
+            for a in S.axes_present(seg):
+                for metric in S.metrics_for(seg, a):
+                    first = S.view_table(seg, a, metric, "$mm", 10, self.data.statements, 0)
+                    for k, name in enumerate(first.get("breakdowns") or [""]):
+                        r = first if k == 0 else S.view_table(seg, a, metric, "$mm", 10, self.data.statements, k)
+                        frames.append((f"{S.AXIS_LABELS.get(a, a)}: {metric} ($mm). {name}", r.get("table"), "$"))
+        ctx["segments"] = frames
+        try:
+            import pandas as pd
+            from ..analysis import comps as C
+            rows = self.comps._rows()
+            if rows:
+                df = pd.DataFrame([{m[0]: r.get(m[1]) for m in C.PEER_METRICS} for _t, _k, r in rows],
+                                  index=[t + (" (subject)" if k == "subject" else "") for t, k, _r in rows])
+                ctx["comps"] = [("Peer multiples and metrics (LTM)", df, "")]
+        except Exception:
+            pass
+        ctx["rdcf"] = self.store.load_assumptions(cik, "reverse_dcf")
+        bodies = {}
+        for sheet, key, title in (("Moat", "moat", "Moat scorecard"), ("Where to Care", "where_to_care", "Where to Care"),
+                                  ("Critical Factors", "factors", "Critical factors"),
+                                  ("Management", "management", "Management"), ("Journal", "journal", "Journal: thesis and kill criteria"),
+                                  ("Notes", "notes", "Notes"), ("Targets", "targets", "Price and buy targets")):
+            b = self.store.load_assumptions(cik, key)
+            if b:
+                if key == "notes" and isinstance(b, dict):
+                    b = {"text": b.get("text") or b.get("html", "")}
+                bodies[sheet] = (title, b)
+        ctx["bodies"] = bodies
+        return ctx
 
     def _cik_of(self, ticker: str):
         return next((c for c, t, _n, _u in self.store.companies() if (t or "").upper() == ticker.upper()), None)
