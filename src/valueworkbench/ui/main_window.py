@@ -15,7 +15,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QPixmap, QAction, QBrush, QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QStackedWidget, QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QHBoxLayout,
+    QFrame, QScrollArea, QStackedWidget, QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QHBoxLayout,
     QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QDoubleSpinBox, QSpinBox, QTabBar, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
@@ -47,6 +47,7 @@ from .ownership_page import OwnershipPage
 from .reverse_dcf_page import ReverseDcfPage
 from ..analysis.reverse_dcf import RdcfInputs
 from .watchlist import Watchlist, status as target_status
+from .tabrow import TabRow
 from .panels import LAYOUT_VERSION, PanelPage, layout_settings
 
 KEY_ROLE = Qt.UserRole
@@ -199,6 +200,13 @@ class PriceRefresher(QObject):
         self.done.emit()
 
 
+def app_icon():
+    from pathlib import Path
+    from PySide6.QtGui import QIcon
+    d = Path(__file__).parent / "assets"
+    return QIcon(str(d / ("icon.ico" if (d / "icon.ico").exists() else "icon.png")))
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -219,17 +227,17 @@ class MainWindow(QMainWindow):
         outer.setSpacing(0)
         outer.addWidget(self._command_bar())
         outer.addWidget(self._header())
-        self.tabs = QTabBar()
-        self.tabs.setExpanding(False)
+        self.tabs = TabRow()                    # every page of a group is always visible, never behind arrows
         for i, (name, enabled) in enumerate(FUNCTIONS):
             self.tabs.addTab(name)
             self.tabs.setTabEnabled(i, enabled)
             if not enabled:
                 # Kept in order for when they land, but hidden so the bar fits on one line.
                 self.tabs.setTabVisible(i, False)
-        tabs_row = QWidget()
-        tl = QHBoxLayout(tabs_row)
-        tl.setContentsMargins(14, 0, 14, 0)
+        groups_row = QWidget()
+        groups_row.setObjectName("GroupsRow")
+        tl = QHBoxLayout(groups_row)
+        tl.setContentsMargins(14, 2, 14, 2)
         self.group_buttons = {}
         self._last_in_group = {}
         for gi, (g, _names) in enumerate(GROUPS):
@@ -241,15 +249,18 @@ class MainWindow(QMainWindow):
             QShortcut(QKeySequence(f"Ctrl+{gi + 1}"), self, activated=lambda g=g: self.show_group(g))
             tl.addWidget(gb)
             self.group_buttons[g] = gb
-        sep = QLabel("│")
-        sep.setStyleSheet(f"color: {theme.BORDER}; background: transparent; padding: 0 6px;")
-        tl.addWidget(sep)
-        tl.addWidget(self.tabs)
         tl.addStretch()
         self.panels_btn = QPushButton("Panels ▾")
         self.panels_btn.setToolTip("Show or hide panels, or reset this page's layout")
         self.panels_btn.clicked.connect(self._panels_menu)
         tl.addWidget(self.panels_btn)
+        outer.addWidget(groups_row)
+        tabs_row = QWidget()
+        tabs_row.setObjectName("TabsRow")
+        tl = QHBoxLayout(tabs_row)
+        tl.setContentsMargins(14, 0, 14, 0)
+        tl.addWidget(self.tabs)
+        tl.addStretch()
         self.fin_buttons = []
         for text, slot in [("Summary", self.summary_view), ("Detail", self.detail_view),
                            ("Empty lines", self.toggle_empty)]:
@@ -262,7 +273,7 @@ class MainWindow(QMainWindow):
         self.tree = QTreeWidget()
         self.tree.setAlternatingRowColors(True)
         self.tree.setUniformRowHeights(True)
-        self.tree.itemClicked.connect(lambda item, col: self.show_source(col))
+        self.tree.itemClicked.connect(self._tree_clicked)
         self.tree.currentItemChanged.connect(lambda *_: self.show_source())
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
@@ -346,7 +357,11 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(self._switch_page)
         self.show_group(GROUPS[0][0])
         self._switch_page(0)
-        outer.addWidget(self.pages, 1)
+        self.page_scroll = QScrollArea()
+        self.page_scroll.setWidgetResizable(True)
+        self.page_scroll.setFrameShape(QFrame.NoFrame)
+        self.page_scroll.setWidget(self.pages)
+        outer.addWidget(self.page_scroll, 1)
         self.setCentralWidget(central)
 
         self._names_dock()
@@ -361,7 +376,13 @@ class MainWindow(QMainWindow):
         self._default_main = self.saveState(LAYOUT_VERSION)
         if saved:
             self.restoreState(saved, LAYOUT_VERSION)
+        self.findChild(QDockWidget, "NamesDock").show()       # can't be closed; never restore it hidden
+        self._fin_dock_state, self._on_fin = {}, True
+        self._fin_docks(False)
         self.statusBar().showMessage("Ctrl+K: ticker or CIK   |   Right-click a number to override it   |   Values in $mm except per share")
+        self.store.listeners.append(self._on_saved)
+        QShortcut(QKeySequence("Ctrl+S"), self, activated=self._save_now)
+        self.setWindowIcon(app_icon())
         QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: (self.command.setFocus(), self.command.selectAll()))
         if not self.settings.sec_user_agent:
             self.open_settings()
@@ -380,14 +401,21 @@ class MainWindow(QMainWindow):
         self.command.setPlaceholderText("Ticker or CIK, then Enter        Ctrl+K")
         self.command.returnPressed.connect(lambda: self.load(False))
         self.command.setMaximumWidth(520)
+        self.command.setMinimumWidth(170)
         lay.addWidget(self.command, 1)
         lay.addStretch()
+        self.saved_lbl = QLabel("✓ Autosave on")
+        self.saved_lbl.setObjectName("Meta")
+        self.saved_lbl.setToolTip("Everything you type or change is saved to this PC as you go; there is no Save "
+                                  "button to forget. Ctrl+S confirms it.")
+        lay.addWidget(self.saved_lbl)
+        lay.addSpacing(8)
         self.chip_checks = QLabel("No company")
         self.chip_checks.setObjectName("Chip")
         self.chip_checks.setCursor(Qt.PointingHandCursor)
         lay.addWidget(self.chip_checks)
         for text, slot, primary in [("Portfolio", self.open_portfolio, False),
-                                    ("Refresh from SEC", lambda: self.load(True), False),
+                                    ("Refresh SEC", lambda: self.load(True), False),
                                     ("Export to Excel", self.export, True),
                                     ("Settings", self.open_settings, False)]:
             b = QPushButton(text)
@@ -415,13 +443,34 @@ class MainWindow(QMainWindow):
         self.h_name.setObjectName("CompanyName")
         self.h_meta = QLabel("")
         self.h_meta.setObjectName("Meta")
+        self.h_meta.setWordWrap(True)               # wraps on small screens instead of widening the window
+        self.h_meta.setMinimumWidth(120)
+        self.h_name.setMinimumWidth(120)
         lay.addWidget(self.h_ticker)
-        lay.addSpacing(12)
+        lay.addSpacing(10)
+        pc = QVBoxLayout()
+        pc.setSpacing(0)
+        self.h_price = QLabel("")
+        self.h_price.setObjectName("HeaderPrice")
+        self.h_price.setFont(theme.mono_font(15))
+        self.h_chg = QLabel("")
+        self.h_chg.setObjectName("Meta")
+        self.h_chg.setFont(theme.mono_font(9))
+        pc.addWidget(self.h_price)
+        pc.addWidget(self.h_chg)
+        lay.addLayout(pc)
+        lay.addSpacing(10)
+        self.save_btn = QPushButton("☆  Save to Names")
+        self.save_btn.setObjectName("SaveName")
+        self.save_btn.setToolTip("Keep this company in the NAMES list on the left (your work is saved either way)")
+        self.save_btn.setEnabled(False)
+        self.save_btn.clicked.connect(self.toggle_saved)
+        lay.addWidget(self.save_btn)
+        lay.addSpacing(14)
         col = QVBoxLayout()
         col.addWidget(self.h_name)
         col.addWidget(self.h_meta)
-        lay.addLayout(col)
-        lay.addStretch()
+        lay.addLayout(col, 1)
         self.t_price = QDoubleSpinBox()
         self.t_buy = QDoubleSpinBox()
         for label, box in (("Buy target", self.t_buy), ("Price target", self.t_price)):
@@ -447,6 +496,43 @@ class MainWindow(QMainWindow):
         self.t_price.setEnabled(False)
         self.t_buy.setEnabled(False)
         return w
+
+    # ----- saved names, price, save indicator -----
+    def toggle_saved(self):
+        if not self.data:
+            return
+        self.watch.set_saved(self.data.cik, not self.watch.is_saved(self.data.cik))
+
+    def _show_saved_state(self):
+        on = bool(self.data) and self.watch.is_saved(self.data.cik)
+        self.save_btn.setEnabled(bool(self.data))
+        self.save_btn.setText("★  In Names" if on else "☆  Save to Names")
+        self.save_btn.setProperty("saved", on)
+        self.save_btn.style().unpolish(self.save_btn)
+        self.save_btn.style().polish(self.save_btn)
+        self.save_btn.setToolTip("Click to remove it from the NAMES list (your work stays saved)" if on else
+                                 "Keep this company in the NAMES list on the left (your work is saved either way)")
+
+    def _show_header_price(self, md):
+        price = md.price if md else None
+        self.h_price.setText(f"${price:,.2f}" if price else "")
+        chg = ""
+        closes = [v for _k, v in sorted((md.raw_daily or md.daily).items())] if md else []
+        if price and len(closes) >= 2 and closes[-2]:
+            d = closes[-1] / closes[-2] - 1
+            chg = f"{d * 100:+.2f}% last close"
+            self.h_chg.setStyleSheet(f"color: {theme.ACCENT if d >= 0 else theme.RED}; background: transparent;")
+        self.h_chg.setText(chg)
+        self.h_price.setToolTip(f"Yahoo Finance, fetched {md.fetched_at[:16]}" if md else "")
+
+    def _on_saved(self):
+        from datetime import datetime
+        self.saved_lbl.setText("✓ Saved " + datetime.now().strftime("%I:%M %p").lstrip("0"))
+
+    def _save_now(self):
+        self.notes_page.flush()
+        self._on_saved()
+        self.statusBar().showMessage("All your work is saved (it saves automatically as you go).", 5000)
 
     def _save_targets(self):
         if not self.data:
@@ -538,7 +624,10 @@ class MainWindow(QMainWindow):
         self.watch.setMinimumWidth(240)
         self.watch.open_ticker.connect(self.open_ticker)
         self.watch.refresh_prices.connect(self.refresh_prices)
+        self.watch.save_current.connect(self.toggle_saved)
+        self.watch.saved_changed.connect(lambda: self._show_saved_state() if self.data else None)
         dock.setWidget(self.watch)
+        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)   # no close button
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
         self.watch.reload()
 
@@ -658,7 +747,8 @@ class MainWindow(QMainWindow):
         st = data.statements
         ltm = st.ltm_end.date().isoformat() if st.ltm_end is not None else "—"
         cached = "  ·  from cache" if data.from_cache else ""
-        self.h_meta.setText(f"CIK {data.cik}  ·  LTM through {ltm}  ·  SEC data fetched {data.fetched_at[:16]} UTC{cached}  ·  $mm")
+        self.h_meta.setText(f"CIK {data.cik}  ·  LTM to {ltm}  ·  SEC data {data.fetched_at[:10]}{cached}  ·  $mm")
+        self.h_meta.setToolTip(f"SEC data fetched {data.fetched_at[:16]} UTC")
         self.statusBar().showMessage("Loaded.")
         self.market = None
         self.h_logo.setPixmap(QPixmap())
@@ -672,6 +762,9 @@ class MainWindow(QMainWindow):
         self._show_target_status()
         self.watch.current = data.cik
         self.watch.reload()
+        self._show_saved_state()
+        self.h_price.setText("")
+        self.h_chg.setText("")
         saved = self.store.load_assumptions(data.cik, "overview") or {}
         self.overview.set_company(data.statements, saved.get("notes", ""))
         self.refresh_views()
@@ -695,6 +788,7 @@ class MainWindow(QMainWindow):
             return
         self.market = md
         self.overview.set_market(md)
+        self._show_header_price(md)
         if logo:
             pm = QPixmap()
             if pm.loadFromData(logo):
@@ -977,6 +1071,25 @@ class MainWindow(QMainWindow):
         on_fin = FUNCTIONS[index][0] == "FINANCIALS" if 0 <= index < len(FUNCTIONS) else False
         for b in self.fin_buttons:
             b.setVisible(on_fin)
+        self._fin_docks(on_fin)
+
+    FIN_DOCKS = ("SourceDock", "ChecksDock", "FiledDock")
+
+    def _fin_docks(self, show: bool):
+        """Source / Checks / Filed lines belong to the statements, so they only take space on FINANCIALS."""
+        if not hasattr(self, "_fin_dock_state"):
+            return
+        for name in self.FIN_DOCKS:
+            d = self.findChild(QDockWidget, name)
+            if d is None:
+                continue
+            if show:
+                d.setVisible(self._fin_dock_state.get(name, True))
+            else:
+                if self._on_fin:
+                    self._fin_dock_state[name] = d.isVisible()
+                d.hide()
+        self._on_fin = show
 
     def _save_buffett(self, body: dict):
         if self.data:
@@ -1018,7 +1131,7 @@ class MainWindow(QMainWindow):
                 self._add(head, root)
             head.setExpanded(True)
         self.apply_empty_filter()
-        self.summary_view()
+        self.detail_view()
 
     def _add(self, parent, line):
         st = self.data.statements
@@ -1045,6 +1158,15 @@ class MainWindow(QMainWindow):
         for child in line.children:
             self._add(node, child)
         return node
+
+    def _tree_clicked(self, item, col: int):
+        """Clicking a line's name opens or closes it, not just the small arrow."""
+        if col == 0 and item.childCount():
+            from PySide6.QtGui import QCursor
+            x = self.tree.viewport().mapFromGlobal(QCursor.pos()).x()
+            if x >= self.tree.visualItemRect(item).left():      # not on the arrow (Qt handles that itself)
+                item.setExpanded(not item.isExpanded())
+        self.show_source(col)
 
     def summary_view(self):
         for i in range(self.tree.topLevelItemCount()):

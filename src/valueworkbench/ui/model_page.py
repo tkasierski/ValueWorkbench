@@ -50,6 +50,24 @@ def parse(text: str, kind: str):
     return v
 
 
+def grid_driver(key: str, t: int, act: dict) -> str | None:
+    """Which driver a forecast cell (row key, forecast year t = 1..10) sets when you type in it."""
+    if key == "growth" and str(act.get("method") or "growth").lower() != "tam":
+        return "growth_y1" if t == 1 else "growth_y2_5" if t <= 5 else None
+    if key == "margin":
+        if t == 1:
+            return "margin_y1"
+        return "margin_target" if t >= int(act.get("margin_year") or 10) else None
+    if key == "tax_rate":
+        return "tax_y1_5" if t <= 5 else None
+    if key == "sc":
+        return "sc_y1_5" if t <= 5 else "sc_y6_10"
+    return None
+
+
+INPUT_BG = "#132131"     # tint for cells you can type in
+
+
 def mm(v):
     if v is None or (isinstance(v, float) and math.isnan(v)):
         return ""
@@ -114,7 +132,9 @@ class ModelPage(PanelPage):
         # drivers
         dc, dl = card()
         self.drivers = QTableWidget(0, 3)
-        self.drivers.setHorizontalHeaderLabels(["Suggested", "Yours", "Active"])
+        self.drivers.setHorizontalHeaderLabels(["Yours ✎", "Suggested", "Active"])
+        self.drivers.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed |
+                                     QAbstractItemView.AnyKeyPressed | QAbstractItemView.SelectedClicked)
         self.drivers.setShowGrid(False)
         self.drivers.verticalHeader().setDefaultSectionSize(26)
         self.drivers.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
@@ -123,7 +143,7 @@ class ModelPage(PanelPage):
                                                     f"border: none; padding: 0px 6px; font-weight: 400; }}")
         self.drivers.itemChanged.connect(self._driver_edited)
         dl.addWidget(self.drivers, 1)
-        hint = QLabel("Type in the blue Yours column to override (10 = 10%). Clear a cell to go back to the suggestion. "
+        hint = QLabel("Type in the blue Yours column (or the blue cells in FORECAST) to override (10 = 10%). Clear a cell to go back to the suggestion. "
                       "Hover a row for where the suggestion comes from.")
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color: {theme.FAINT}; background: transparent;")
@@ -140,6 +160,15 @@ class ModelPage(PanelPage):
         self.grid.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.grid.verticalHeader().setStyleSheet(f"QHeaderView::section {{ color: {theme.TEXT}; background: {theme.PANEL}; "
                                                  f"border: none; padding: 0px 6px; font-weight: 400; }}")
+        self.grid.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed |
+                                  QAbstractItemView.AnyKeyPressed)
+        self.grid.itemChanged.connect(self._grid_edited)
+        fhint = QLabel("Blue cells are inputs: click one and type (10 = 10%), then Enter. Each sets a driver "
+                       "(hover to see which); your value shows in DRIVERS > Yours and everything recalculates. "
+                       "Clear a cell to go back to the suggestion.")
+        fhint.setWordWrap(True)
+        fhint.setStyleSheet(f"color: {theme.BLUE}; background: transparent;")
+        fl.addWidget(fhint)
         fl.addWidget(self.grid, 1)
         p_fc = self.add_panel("forecast", "FORECAST  ·  $mm", fc, right_of=p_cc)
         self.add_panel("drivers", "DRIVERS", self._drivers_card, below=p_cc)
@@ -169,6 +198,7 @@ class ModelPage(PanelPage):
         vwl.addWidget(self.versions)
         self.add_panel("versions", "VERSIONS", vwrap, right_of=p_val)
         self.resizeDocks([p_cc, p_fc], [440, 1100], Qt.Horizontal)
+        self.resizeDocks([p_fc, p_val], [520, 360], Qt.Vertical)
         self.finish_layout()
 
     # ----- data in -----
@@ -214,10 +244,27 @@ class ModelPage(PanelPage):
         self.recompute(save=True)
 
     def _driver_edited(self, item: QTableWidgetItem):
-        if self._loading or item.column() != 1:
+        if self._loading or item.column() != 0:
             return
         key = item.data(Qt.UserRole)
         kind = dcf.DRIVERS[key][1]
+        try:
+            v = parse(item.text(), kind)
+        except ValueError:
+            v = self.a.overrides.get(key)
+        if v is None:
+            self.a.overrides.pop(key, None)
+        else:
+            self.a.overrides[key] = v
+        self.recompute(save=True)
+
+    def _grid_edited(self, item: QTableWidgetItem):
+        if self._loading:
+            return
+        meta = item.data(Qt.UserRole)
+        if not meta:
+            return
+        key, kind = meta
         try:
             v = parse(item.text(), kind)
         except ValueError:
@@ -269,7 +316,7 @@ class ModelPage(PanelPage):
         self.drivers.setRowCount(len(r.drivers))
         self.drivers.setVerticalHeaderLabels([d.label for d in r.drivers])
         for i, d in enumerate(r.drivers):
-            for j, (v, editable) in enumerate([(d.suggested, False), (d.override, True), (d.active, False)]):
+            for j, (v, editable) in enumerate([(d.override, True), (d.suggested, False), (d.active, False)]):
                 it = QTableWidgetItem(fmt(v, d.kind) if v is not None else "")
                 it.setFont(self.mono)
                 it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -278,9 +325,11 @@ class ModelPage(PanelPage):
                 if editable:
                     it.setFlags(it.flags() | Qt.ItemIsEditable)
                     it.setForeground(QBrush(QColor(theme.BLUE)))
+                    it.setBackground(QBrush(QColor(INPUT_BG)))
+                    it.setToolTip(f"Type your own value here (10 = 10%). Suggested: {d.why}")
                 else:
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
-                    if j == 0:
+                    if j == 1:
                         it.setForeground(QBrush(QColor(theme.MUTED)))
                 self.drivers.setItem(i, j, it)
         theme.fit_columns(self.drivers)
@@ -294,6 +343,8 @@ class ModelPage(PanelPage):
                 ("Sales-to-capital", "sc", "x"), ("Reinvestment", "reinvest", "$"), ("FCFF", "fcff", "$"),
                 ("Invested capital", "ic", "$"), ("ROIC (on beginning IC)", "roic", "%"),
                 ("Discount factor", "df", "f"), ("PV of FCFF", "pv", "$")]
+        act = {d.key: d.active for d in r.drivers}
+        self._loading = True
         self.grid.clear()
         self.grid.setRowCount(len(rows))
         self.grid.setColumnCount(len(cols))
@@ -311,8 +362,24 @@ class ModelPage(PanelPage):
                     it.setForeground(QBrush(QColor(theme.MUTED)))
                 if key == "fcff" and not is_hist:
                     it.setForeground(QBrush(QColor(theme.ACCENT)))
+                t = j - len(hist) + 1
+                drv = grid_driver(key, t, act) if not is_hist and t <= 10 else None
+                if drv:
+                    it.setFlags(it.flags() | Qt.ItemIsEditable)
+                    it.setData(Qt.UserRole, (drv, kind))
+                    it.setForeground(QBrush(QColor(theme.BLUE)))
+                    it.setBackground(QBrush(QColor(INPUT_BG)))
+                    it.setToolTip(f"Type to set: {dcf.DRIVERS[drv][0]}"
+                                  + ("  (yours)" if drv in self.a.overrides else "  (suggested now)"))
+                    if drv in self.a.overrides:
+                        f = it.font()
+                        f.setBold(True)
+                        it.setFont(f)
+                else:
+                    it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                 self.grid.setItem(i, j, it)
         theme.fit_columns(self.grid)
+        self._loading = False
 
         v, ri = r.valuation, r.ri
         price = v["price"]

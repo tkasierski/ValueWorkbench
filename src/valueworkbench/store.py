@@ -113,6 +113,7 @@ class Store:
         self.path = path or (data_dir() / "workbench.db")
         self.db = sqlite3.connect(self.path)
         self.db.executescript(SCHEMA)
+        self.listeners = []          # called after each save of your work (the "Saved" indicator)
 
     def close(self):
         self.db.close()
@@ -158,6 +159,7 @@ class Store:
             "INSERT INTO overrides (cik, line_key, period_label, value, note, created_at) VALUES (?,?,?,?,?,?)",
             (cik, line_key, period_label, value, note, _now()))
         self.db.commit()
+        self._notify()
 
     def current_overrides(self, cik: str) -> dict[tuple[str, str], tuple[float, str, str]]:
         """Latest override per (line, period); removed ones (value NULL) are dropped. History stays in the table."""
@@ -219,6 +221,7 @@ class Store:
         self.db.execute("INSERT INTO tag_map (cik, concept, line_key, note, created_at) VALUES (?,?,?,?,?)",
                         (cik, concept, line_key, note, _now()))
         self.db.commit()
+        self._notify()
 
     def tag_map(self, cik: str) -> dict[str, str]:
         out: dict[str, str] = {}
@@ -238,6 +241,14 @@ class Store:
         self.db.execute("INSERT INTO assumptions (cik, analysis, body, created_at) VALUES (?,?,?,?)",
                         (cik, analysis, json.dumps(body, sort_keys=True), _now()))
         self.db.commit()
+        self._notify()
+
+    def _notify(self):
+        for fn in list(getattr(self, "listeners", [])):
+            try:
+                fn()
+            except Exception:
+                pass
 
     def save_version(self, cik: str, analysis: str, body: dict, note: str):
         """A named snapshot of your choices (kept alongside the running history)."""
@@ -246,6 +257,7 @@ class Store:
         self.db.execute("INSERT INTO assumptions (cik, analysis, body, created_at) VALUES (?,?,?,?)",
                         (cik, analysis + ":version", json.dumps(snap, sort_keys=True), _now()))
         self.db.commit()
+        self._notify()
 
     def versions(self, cik: str, analysis: str) -> list[tuple[str, str, dict]]:
         """Your saved versions plus the last state of each day you worked on it, newest first.
@@ -278,6 +290,7 @@ class Store:
     def add_note(self, cik: str, topic: str, body: str):
         self.db.execute("INSERT INTO notes (cik, topic, body, created_at) VALUES (?,?,?,?)", (cik, topic, body, _now()))
         self.db.commit()
+        self._notify()
 
     def notes(self, cik: str, topic: str | None = None) -> list[tuple[str, str, str]]:
         q = "SELECT topic, body, created_at FROM notes WHERE cik=?"
@@ -293,6 +306,7 @@ class Store:
             "INSERT INTO documents (cik, path, title, kind, source, doc_date, text, added_at) VALUES (?,?,?,?,?,?,?,?)",
             (cik, path, title, kind, source, doc_date, text, _now()))
         self.db.commit()
+        self._notify()
         return cur.lastrowid
 
     def documents(self, cik: str, query: str = "") -> list[dict]:
@@ -342,3 +356,4 @@ class Store:
         self.db.execute("UPDATE news_items SET override = ?, threshold = ? WHERE cik = ? AND key = ?",
                         (json.dumps(ov) if ov else None, threshold, cik, key))
         self.db.commit()
+        self._notify()

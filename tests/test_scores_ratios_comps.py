@@ -113,3 +113,22 @@ def test_trends_skip_years_subject_or_peers_lack():
              "B": {"FY2024": {"ebit_margin": 0.1}}}
     ys = [r["year"] for r in C.trends(subj, peers, "ebit_margin")["rows"]]
     assert ys == ["2024"]
+
+
+def test_ratio_averages():
+    from valueworkbench.analysis.ratios import averages
+    data = {f"FY{y}": {"roe": 0.1 * (i + 1)} for i, y in enumerate(range(2016, 2026))}
+    data["LTM"] = {"roe": 9.0}
+    a = averages(data, "roe")
+    assert abs(a[3] - 0.9) < 1e-9 and abs(a[10] - 0.55) < 1e-9
+    data["FY2024"]["roe"] = None
+    assert averages(data, "roe")[3] is None
+
+
+def test_model_grid_cells_map_to_drivers():
+    from valueworkbench.ui.model_page import grid_driver
+    act = {"method": "Growth", "margin_year": 7}
+    assert grid_driver("growth", 1, act) == "growth_y1" and grid_driver("growth", 4, act) == "growth_y2_5"
+    assert grid_driver("growth", 7, act) is None and grid_driver("margin", 3, act) is None
+    assert grid_driver("margin", 7, act) == "margin_target" and grid_driver("sc", 8, act) == "sc_y6_10"
+    assert grid_driver("growth", 1, {"method": "TAM"}) is None

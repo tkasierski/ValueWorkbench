@@ -65,10 +65,20 @@ def stylesheet() -> str:
     #CompanyName {{ font-size: 12pt; color: {MUTED}; }}
     #Meta {{ color: {FAINT}; }}
 
+    #GroupsRow {{ background: {BG}; }}
+    #TabsRow {{ background: {BG}; border-bottom: 1px solid {BORDER}; }}
+    #HeaderPrice {{ color: {TEXT}; font-weight: 600; }}
+    QPushButton#SaveName {{ color: {AMBER}; border: 1px solid {AMBER}; background: transparent; padding: 4px 10px; }}
+    QPushButton#SaveName[saved="true"] {{ color: {BG}; background: {AMBER}; }}
+    QPushButton#SaveName:disabled {{ color: {FAINT}; border-color: {BORDER}; }}
+    QPushButton#SubTab {{ background: transparent; color: {MUTED}; border: none; border-bottom: 2px solid transparent;
+                          border-radius: 0; padding: 9px 14px; font-size: 13px; font-weight: 600; letter-spacing: 0.3px; }}
+    QPushButton#SubTab:checked {{ color: {AMBER}; border-bottom: 2px solid {AMBER}; }}
+    QPushButton#SubTab:hover:!checked {{ color: {TEXT}; }}
     QTabBar::tab {{ background: transparent; color: {MUTED}; padding: 8px 10px; border: none; font-size: 12px;
                    border-bottom: 2px solid transparent; font-weight: 600; letter-spacing: 0.3px; }}
     QPushButton#Group {{ background: transparent; color: {MUTED}; border: 1px solid transparent; border-radius: 6px;
-                         padding: 4px 10px; font-weight: 700; font-size: 11px; letter-spacing: 0.6px; }}
+                         padding: 5px 14px; font-weight: 700; font-size: 12px; letter-spacing: 0.6px; }}
     QPushButton#Group:checked {{ color: {BG}; background: {AMBER}; }}
     QPushButton#Group:hover:!checked {{ color: {TEXT}; border-color: {BORDER}; }}
     QTabBar::tab:selected {{ color: {AMBER}; border-bottom: 2px solid {AMBER}; }}

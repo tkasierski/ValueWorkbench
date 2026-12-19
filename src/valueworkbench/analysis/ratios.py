@@ -255,3 +255,17 @@ def compute(st: StatementSet, market_caps: dict | None = None, ke: float | None 
         r["roic_pe"] = r["roic"] / r["pe"] * 100 if r["roic"] is not None and r["pe"] else None
         out[lab] = r
     return out
+
+
+AVG_WINDOWS = (3, 5, 10)
+
+
+def averages(data: dict, key: str, windows=AVG_WINDOWS) -> dict[int, float | None]:
+    """Simple average of a ratio over the last N fiscal years (LTM excluded). Blank unless all N years exist."""
+    fy = [lab for lab in data if str(lab).startswith("FY")]
+    out = {}
+    for n in windows:
+        vals = [data[lab].get(key) for lab in fy[-n:]]
+        ok = len(vals) == n and all(v is not None for v in vals)
+        out[n] = sum(vals) / n if ok else None
+    return out

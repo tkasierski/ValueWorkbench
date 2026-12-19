@@ -13,7 +13,7 @@ RATIO_NOTE = ("Valuation ratios use the as-traded price at each fiscal year end 
               "Turnover and day counts use average balances. ROIC = NOPAT / beginning invested capital; "
               "cost of equity and WACC come from your Model tab. Fixed from the workbook: tax burden = NI / EBT, "
               "interest burden = EBT / EBIT, residual income margin = (NI - ke x beginning equity) / revenue, "
-              "ROIC on NOPAT. Asset life = gross PP&E / D&A.")
+              "ROIC on NOPAT. Asset life = gross PP&E / D&A. Blue columns = simple 3, 5 and 10 fiscal-year averages.")
 
 
 class RatiosPage(PanelPage):
@@ -106,7 +106,8 @@ class RatiosPage(PanelPage):
                 group = g
             rows.append("  " + label)
             specs.append((key, kind))
-        grid.reset(self.r_table, rows, labels)
+        avg_cols = [f"{n}Y avg" for n in ratios.AVG_WINDOWS]
+        grid.reset(self.r_table, rows, labels + avg_cols)
         for i, spec in enumerate(specs):
             if spec is None:
                 self.r_table.verticalHeaderItem(i).setForeground(theme_color(theme.AMBER))
@@ -118,6 +119,10 @@ class RatiosPage(PanelPage):
                 if key == "roic_wacc" and val is not None:
                     color = theme.ACCENT if val > 0 else theme.RED
                 self.r_table.setItem(i, j, grid.item(grid.fmt(val, kind), self.mono, color=color))
+            for k, (n, v) in enumerate(ratios.averages(data, key).items()):
+                self.r_table.setItem(i, len(labels) + k, grid.item(grid.fmt(v, kind), self.mono, color=theme.BLUE,
+                                                                   tip=f"Average of the last {n} fiscal years "
+                                                                       f"(LTM excluded); blank if any year is missing"))
         theme.fit_columns(self.r_table)
 
 

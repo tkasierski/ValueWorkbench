@@ -7,12 +7,12 @@ sessions (layout.ini in the data folder); "Reset layout" puts things back.
 from __future__ import annotations
 
 from PySide6.QtCore import QByteArray, QSettings, Qt
-from PySide6.QtWidgets import QDockWidget, QLabel, QMainWindow, QWidget
+from PySide6.QtWidgets import QDockWidget, QFrame, QLabel, QMainWindow, QScrollArea, QWidget
 
 from ..config import data_dir
 from . import theme
 
-LAYOUT_VERSION = 6   # bump when a page's default panels change, so old saved layouts are dropped
+LAYOUT_VERSION = 7   # bump when a page's default panels change, so old saved layouts are dropped
 
 
 def layout_settings() -> QSettings:
@@ -25,6 +25,19 @@ def title_bar(text: str) -> QLabel:
                     f"padding: 8px 4px 6px 4px;")
     t.setToolTip("Drag to move this panel. Hide or bring it back from Panels.")
     return t
+
+
+def scrollable(widget: QWidget) -> QScrollArea:
+    """Every panel can be made smaller than its content: it scrolls instead of squeezing its neighbours,
+    so pages fit laptop screens and any panel can be dragged to any size."""
+    sa = QScrollArea()
+    sa.setWidgetResizable(True)
+    sa.setFrameShape(QFrame.NoFrame)
+    sa.setWidget(widget)
+    sa.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+    sa.viewport().setAutoFillBackground(False)
+    sa.setMinimumSize(160, 90)
+    return sa
 
 
 class PanelPage(QMainWindow):
@@ -44,7 +57,7 @@ class PanelPage(QMainWindow):
                   below: QDockWidget | None = None, right_of: QDockWidget | None = None) -> QDockWidget:
         d = QDockWidget(title, self)
         d.setObjectName(f"{self.page_key}.{key}")
-        d.setWidget(widget)
+        d.setWidget(scrollable(widget))
         d.setTitleBarWidget(title_bar(title))
         d.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetClosable)
         if below is not None:

@@ -56,6 +56,8 @@ STANDARD_TO_KEY = {
     "AcquisitionsNet": "Acquisitions",
     "CommonDividendsPaid": "Dividends",
     "StockRepurchasePayments": "Buybacks",
+    "NetCashFromInvestingActivities": "CFI",
+    "NetCashFromFinancingActivities": "CFF",
 }
 
 

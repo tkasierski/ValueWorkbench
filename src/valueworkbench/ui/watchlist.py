@@ -1,4 +1,4 @@
-"""NAMES panel: every company you've worked on, one click to reopen it.
+"""NAMES panel: the companies you saved, one click to reopen them.
 
 All work on a name (overrides, mappings, assumptions, notes, targets) lives in the
 local database keyed by CIK, so reopening a name brings everything back. The list
@@ -35,6 +35,8 @@ def status(price: float | None, buy: float | None, target: float | None) -> dict
 class Watchlist(QWidget):
     open_ticker = Signal(str)
     refresh_prices = Signal()
+    save_current = Signal()
+    saved_changed = Signal()
 
     def __init__(self, store):
         super().__init__()
@@ -63,17 +65,42 @@ class Watchlist(QWidget):
         self.table.customContextMenuRequested.connect(self._menu)
         lay.addWidget(self.table, 1)
         row = QHBoxLayout()
+        self.save_btn = QPushButton("+ Save current")
+        self.save_btn.setToolTip("Add the company you have open to this list")
+        self.save_btn.clicked.connect(self.save_current.emit)
+        row.addWidget(self.save_btn)
         b = QPushButton("Refresh prices")
         b.clicked.connect(self.refresh_prices.emit)
         row.addWidget(b)
         lay.addLayout(row)
         self.current = None
+        self._migrate()
 
     def tickers(self) -> list[str]:
-        return [t for cik, t, _n, _u in self.store.companies() if t and not self._hidden(cik)]
+        return [t for cik, t, _n, _u in self.store.companies() if t and self.is_saved(cik)]
+
+    def is_saved(self, cik: str) -> bool:
+        """Saved names stay in the list; a company you only looked up does not."""
+        w = self.store.load_assumptions(cik, "watch") or {}
+        return bool(w.get("saved", False))
+
+    def _migrate(self):
+        """Names listed before the Save button existed stay saved (unless you had hidden them)."""
+        if self.store.load_assumptions("_global", "watch_migrated"):
+            return
+        for cik, *_ in self.store.companies():
+            w = self.store.load_assumptions(cik, "watch")
+            if w is None or "saved" not in w:
+                self.store.save_assumptions(cik, "watch", {"saved": not (w or {}).get("hidden", False)})
+        self.store.save_assumptions("_global", "watch_migrated", {"done": True})
+
+    def set_saved(self, cik: str, on: bool):
+        self.store.save_assumptions(cik, "watch", {"saved": on})
+        self.reload()
+        self.saved_changed.emit()
 
     def _hidden(self, cik: str) -> bool:
-        return bool((self.store.load_assumptions(cik, "watch") or {}).get("hidden"))
+        return not self.is_saved(cik)
 
     def reload(self, *_):
         f = self.filter.text().strip().upper()
@@ -87,7 +114,9 @@ class Watchlist(QWidget):
             md = market.cached(ticker) if ticker else None
             rows.append((cik, ticker or cik, name, md.price if md else None, t.get("buy_target"), t.get("price_target")))
         self.table.setRowCount(len(rows))
+        self.save_btn.setEnabled(bool(self.current) and not self.is_saved(self.current))
         for i, (cik, ticker, name, price, buy, target) in enumerate(rows):
+            unsaved = not self.is_saved(cik)
             s = status(price, buy, target)
             cells = [ticker, f"{price:,.2f}" if price else "",
                      f"{s['to_buy'] * 100:+.0f}%" if s["to_buy"] is not None else "",
@@ -101,7 +130,12 @@ class Watchlist(QWidget):
                 if j:
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if j == 0:
-                    it.setForeground(QBrush(QColor(theme.TEXT)))
+                    it.setForeground(QBrush(QColor(theme.FAINT if unsaved else theme.TEXT)))
+                if unsaved:
+                    f = it.font()
+                    f.setItalic(True)
+                    it.setFont(f)
+                    it.setToolTip("Open now but not saved: click + Save current (or ☆ in the header) to keep it here")
                 if s["at_buy"]:
                     it.setBackground(QBrush(QColor(theme.ACCENT_DIM)))
                     it.setToolTip(it.toolTip() + "\nAt or below your buy target")
@@ -131,7 +165,6 @@ class Watchlist(QWidget):
         cik = it.data(Qt.UserRole)
         hidden = self._hidden(cik)
         m = QMenu(self)
-        act = m.addAction("Show in list again" if hidden else "Hide from list (keeps your work)")
+        act = m.addAction("Save to this list" if hidden else "Remove from list (keeps your work)")
         if m.exec(self.table.viewport().mapToGlobal(pos)) == act:
-            self.store.save_assumptions(cik, "watch", {"hidden": not hidden})
-            self.reload()
+            self.set_saved(cik, hidden)
