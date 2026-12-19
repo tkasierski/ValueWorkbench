@@ -19,7 +19,8 @@ from .panels import PanelPage
 from .versions import VersionsPanel
 
 EDITABLE = {"Nonrecurring gains (losses)": "nonrecurring", "Additional WC requirements": "extra_wc",
-            "Growth capex": "growth_capex_override", "Owner earnings: your figure": "oe_override"}
+            "Growth capex": "growth_capex_override", "Owner earnings: your figure": "oe_override",
+            "Maintenance capex (selected)": "maint_override"}
 WC_ROW = "+ Working-capital cash effect"
 
 
@@ -138,7 +139,8 @@ class BuffettPage(PanelPage):
         form.addRow("Discount rate (risk-free)", self.rate)
         form.addRow("Inflationary growth", self.growth)
         form.addRow("Required margin of safety", self.mos)
-        form.addRow("Owner earnings in the perpetuity", self.oe_basis)
+        self.oe_basis.setToolTip("Which owner earnings go into the perpetuity value")
+        form.addRow("Value is based on", self.oe_basis)
         form.addRow("Your owner earnings", self.oe_yours)
         form.addRow("Normalize over (periods)", self.window)
         form.addRow("Downside earnings hit", self.haircut)
@@ -232,8 +234,17 @@ class BuffettPage(PanelPage):
         t.setEditTriggers(QAbstractItemView.NoEditTriggers)
         t.setShowGrid(False)
         t.verticalHeader().setDefaultSectionSize(26)
+        t.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
         t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        t.setFixedHeight(t.rowCount() * 24 + 34)
+        t.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        t.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._fit_height(t)
+
+    @staticmethod
+    def _fit_height(t: QTableWidget):
+        """Exactly as tall as its rows (the old fixed guess clipped the last row)."""
+        head = max(t.horizontalHeader().sizeHint().height(), 28)
+        t.setFixedHeight(head + 26 * t.rowCount() + 2 * t.frameWidth() + 2)
 
     # ----- data in -----
     def set_data(self, statements, assumptions: dict | None, price_hint=None):
@@ -324,7 +335,10 @@ class BuffettPage(PanelPage):
         out = []
         short = {"ChgReceivables": "receivables", "ChgInventory": "inventory", "ChgPayables": "payables",
                  "ChgOtherAssets": "other op. assets", "ChgAccrued": "accrued liabilities",
-                 "ChgDeferredRevenue": "deferred revenue"}
+                 "ChgDeferredRevenue": "deferred revenue", "ChgIncomeTaxes": "income taxes payable",
+                 "ChgOtherNoncurrentAssets": "other long-term assets",
+                 "ChgOtherNoncurrentLiabilities": "other long-term liabs",
+                 "ChgOperatingCapital": "operating capital (combined)"}
         for sign, key in items["WCCashEffect"].formula:
             lab = short.get(key) or (items[key].label if key in items else key)
             out.append((f"      {lab}",
@@ -368,7 +382,7 @@ class BuffettPage(PanelPage):
             ("Asset base (PP&E" + (" + ROU)" if self.a.include_rou_in_assets else ")"), lambda x: mm(x.asset_base), None),
             ("  asset intensity", lambda x: pct(x.asset_intensity), None),
             ("Growth capex", lambda x: mm(x.growth_capex), "edit"),
-            ("Maintenance capex (selected)", lambda x: mm(x.maint_capex), None),
+            ("Maintenance capex (selected)", lambda x: mm(x.maint_capex), "edit"),
             ("  ref: D&A as maintenance", lambda x: mm(x.maint_alt["da"]), "muted"),
             ("  ref: reported PP&E capex", lambda x: mm(x.maint_alt["reported_ppe"]), "muted"),
             ("Owner earnings: your figure", lambda x: mm(x.owner_earnings) if x.period in self.a.oe_override else "", "edit"),
@@ -390,8 +404,11 @@ class BuffettPage(PanelPage):
                 it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if style == "edit":
                     it.setFlags(it.flags() | Qt.ItemIsEditable)
-                    mine = (name == "Growth capex" and yr.period in self.a.growth_capex_override) or \
-                           (name != "Growth capex" and it.text())
+                    store = getattr(self.a, EDITABLE[name.strip()])
+                    if name.startswith(("Growth capex", "Maintenance capex")):
+                        mine = yr.period in store
+                    else:
+                        mine = bool(it.text())
                     it.setForeground(QBrush(QColor(theme.BLUE if mine else theme.MUTED)))
                     it.setToolTip("Owner earnings: type your own figure ($mm) to replace the computed one; clear to reset"
                                   if name.startswith("Owner earnings") else "Editable: type $mm, clear to reset")

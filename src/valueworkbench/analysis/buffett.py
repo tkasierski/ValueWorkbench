@@ -55,6 +55,7 @@ class BuffettAssumptions:
     extra_wc: dict[str, float] = field(default_factory=dict)
     growth_capex_override: dict[str, float] = field(default_factory=dict)
     oe_override: dict[str, float] = field(default_factory=dict)   # your own owner-earnings figure
+    maint_override: dict[str, float] = field(default_factory=dict)  # your own maintenance capex by period
     # Which owner earnings go into the perpetuity: "average" (last N periods), "min10" (lowest of
     # the last 10 fiscal years) or "yours" (oe_yours, $)
     oe_basis: str = "average"
@@ -181,6 +182,9 @@ def compute(st: StatementSet, a: BuffettAssumptions) -> BuffettResult:
             flags.append(f"Estimated growth capex ({gcap / 1e6:,.1f}mm) exceeds total capex "
                          f"({total / 1e6:,.1f}mm); maintenance floored at 0. Growth may be acquired or leased.")
         maint = alt.get(a.maint_method)
+        if p in a.maint_override:
+            maint = a.maint_override[p]
+            flags.append("Maintenance capex is your figure.")
         oe = None if bocf is None or maint is None else bocf - maint
         computed = oe
         if p in a.oe_override:

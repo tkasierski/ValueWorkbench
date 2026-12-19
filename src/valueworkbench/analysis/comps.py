@@ -14,8 +14,10 @@ Comparable transactions
   Entered by you (deal databases are paid; you know which deals matter). The app only
   computes multiples, the same stats and the implied value for the subject.
 
-Implied value per share = median multiple x subject metric; for EV multiples, minus net
-debt (total debt - cash - short-term investments), divided by diluted shares.
+Implied value per share = peer multiple (median by default; mean or 25th / 75th percentile) x the
+subject's figure on the basis you choose (LTM by default; NTM consensus, last FY, 3- or 5-year average
+or your own normalized figure); for EV multiples, minus net debt (total debt - cash - short-term
+investments), divided by diluted shares. Net debt and shares are always the latest (LTM) balance sheet.
 """
 from __future__ import annotations
 
@@ -128,10 +130,12 @@ def peer_row(st: StatementSet, price: float | None, beta: float | None = None) -
 
 def stats(values) -> dict:
     vals = [v for v in values if v is not None]
-    out = {"n": len(vals), "mean": None, "median": None, "high": None, "low": None, "cv": None}
+    out = {"n": len(vals), "mean": None, "median": None, "high": None, "low": None, "cv": None,
+           "p25": None, "p75": None}
     if not vals:
         return out
-    out.update(mean=statistics.fmean(vals), median=statistics.median(vals), high=max(vals), low=min(vals))
+    out.update(mean=statistics.fmean(vals), median=statistics.median(vals), high=max(vals), low=min(vals),
+               p25=_pct(vals, 0.25), p75=_pct(vals, 0.75))
     if len(vals) > 1 and out["mean"]:
         out["cv"] = statistics.stdev(vals) / abs(out["mean"])
     return out
@@ -143,37 +147,164 @@ def cv_word(cv) -> str:
     return "tight" if cv < 0.25 else ("moderate" if cv < 0.5 else "wide")
 
 
-def implied(subject: StatementSet, multiples: dict, price: float | None = None) -> list[dict]:
-    """multiples: {multiple key: value (e.g. the median)} -> implied price per share for each."""
+# What the multiples are applied to (the subject's figure). Net debt and diluted shares always come from
+# the latest balance sheet (LTM), whatever the basis, because that is what a buyer of the shares gets today.
+BASES = [("ltm", "LTM"), ("ntm", "NTM (consensus)"), ("fy", "Last fiscal year"), ("avg3", "Average last 3 FY"),
+         ("avg5", "Average last 5 FY"), ("norm", "Normalized (yours)")]
+BASIS_NAMES = dict(BASES)
+BASIS_SHORT = {"ltm": "LTM", "ntm": "NTM", "fy": "Last FY", "avg3": "3Y avg", "avg5": "5Y avg", "norm": "Yours"}
+# Which peer statistic is applied
+PEER_STATS = [("median", "Median"), ("mean", "Mean"), ("p25", "25th pct"), ("p75", "75th pct")]
+NTM_METRICS = {"Revenue", "NetIncome"}    # consensus has revenue and EPS only
+
+
+def ntm_figures(st: StatementSet, md, today=None) -> dict:
+    """NTM revenue and net income (NTM EPS x LTM diluted shares) from consensus; {} without estimates."""
+    from ..market import ntm, ntm_weight
+    if md is None or not st.periods:
+        return {}
+    w = ntm_weight(getattr(md, "current_fy_end", None), today)
+    cur, nxt = getattr(md, "current_fy", None), getattr(md, "next_fy", None)
+    if cur is None or nxt is None:
+        return {}
+    out = {}
+    rev = ntm(cur.revenue, nxt.revenue, w)
+    if rev is not None:
+        out["Revenue"] = rev
+    eps = ntm(cur.eps, nxt.eps, w)
+    sh = _shares(st, _ltm(st))
+    if eps is not None and sh:
+        out["NetIncome"] = eps * sh
+    return out
+
+
+def basis_figures(st: StatementSet, md=None, normalized: dict | None = None, today=None) -> dict:
+    """{basis: {statement key: value or None}} for every basis. normalized: {statement key: your figure}."""
+    keys = {mk for mk, _ev in IMPLIED.values()}
+    lab = _ltm(st)
+    if lab is None:
+        return {b: {} for b, _ in BASES}
+    out = {"ltm": {k: base_metrics(st, lab).get(k) for k in keys}}
+    fys = st.fy_labels()
+    per_fy = [base_metrics(st, f) for f in fys]
+    out["fy"] = {k: per_fy[-1].get(k) for k in keys} if per_fy else {k: None for k in keys}
+    for b, n in (("avg3", 3), ("avg5", 5)):
+        row = {}
+        for k in keys:
+            vals = [m.get(k) for m in per_fy[-n:]]
+            row[k] = statistics.fmean(vals) if len(vals) == n and all(v is not None for v in vals) else None
+        out[b] = row
+    nt = ntm_figures(st, md, today)
+    out["ntm"] = {k: nt.get(k) for k in keys}
+    out["norm"] = {k: (normalized or {}).get(k) for k in keys}
+    return out
+
+
+def basis_note(basis: str, metric_key: str, figures: dict) -> str:
+    """Why a figure is missing for a basis (empty when it isn't)."""
+    if figures.get(basis, {}).get(metric_key) is not None:
+        return ""
+    if basis == "ntm":
+        return ("No NTM figure: consensus covers revenue and EPS only" if metric_key not in NTM_METRICS
+                else "No consensus estimate loaded")
+    if basis in ("avg3", "avg5"):
+        return f"Needs {basis[-1]} fiscal years with this figure"
+    if basis == "norm":
+        return "Type your normalized figure"
+    return "Not in the filings"
+
+
+def implied(subject: StatementSet, multiples: dict, price: float | None = None, basis: str = "ltm",
+            overrides: dict | None = None, normalized: dict | None = None, md=None,
+            figures: dict | None = None) -> list[dict]:
+    """multiples: {multiple key: value (e.g. the median)} -> implied price per share for each.
+
+    basis: what each multiple is applied to (see BASES), overrides: {multiple key: basis} for single rows,
+    normalized: {multiple key: your figure, raw $}. md: market data, for NTM. Each row carries the
+    figure used, its basis, EV (EV multiples), equity value, net debt, shares and per-share value."""
     lab = _ltm(subject)
     if lab is None:
         return []
     b = base_metrics(subject, lab)
+    norm = {IMPLIED[k][0]: v for k, v in (normalized or {}).items() if k in IMPLIED and v is not None}
+    figs = figures if figures is not None else basis_figures(subject, md, norm)
     out = []
     for key, mult in multiples.items():
-        if key not in IMPLIED or mult is None:
+        if key not in IMPLIED:
             continue
         metric_key, is_ev = IMPLIED[key]
-        metric = b.get(metric_key)
-        if metric is None or metric <= 0 or not b["shares"]:
-            out.append({"key": key, "multiple": mult, "metric": metric, "per_share": None, "upside": None})
+        bs = (overrides or {}).get(key) or basis
+        metric = figs.get(bs, {}).get(metric_key)
+        row = {"key": key, "multiple": mult, "metric": metric, "basis": bs, "is_ev": is_ev,
+               "net_debt": b["net_debt"], "shares": b["shares"], "ev": None, "equity": None,
+               "per_share": None, "upside": None, "note": basis_note(bs, metric_key, figs)}
+        if mult is None:
+            row["note"] = row["note"] or "No peer multiple"
+        elif metric is not None and metric <= 0:
+            row["note"] = "Figure is zero or negative: a multiple of it means nothing"
+        elif metric is not None and not b["shares"]:
+            row["note"] = "No diluted share count"
+        if mult is None or metric is None or metric <= 0 or not b["shares"]:
+            out.append(row)
             continue
         value = mult * metric
         equity = value - b["net_debt"] if is_ev else value
         ps = equity / b["shares"]
-        out.append({"key": key, "multiple": mult, "metric": metric, "per_share": ps,
-                    "upside": ps / price - 1 if price else None})
+        row.update(ev=value if is_ev else None, equity=equity, per_share=ps,
+                   upside=ps / price - 1 if price else None)
+        out.append(row)
     return out
 
 
-def history(st: StatementSet, md=None, years: int = 10) -> dict:
-    """{fiscal-year label: {metric key: value}} for the History panel."""
+def blended(rows: list[dict], excluded=()) -> dict:
+    """Median and average of the positive per-share values of the rows not excluded."""
+    vals = [r["per_share"] for r in rows if r["key"] not in excluded and r.get("per_share") and r["per_share"] > 0]
+    return {"n": len(vals), "median": statistics.median(vals) if vals else None,
+            "mean": statistics.fmean(vals) if vals else None}
+
+
+LTM = "LTM"
+
+
+def history(st: StatementSet, md=None, years: int = 10, ltm: bool = False, price: float | None = None) -> dict:
+    """{fiscal-year label: {metric key: value}} for the History panel.
+
+    ltm=True adds an "LTM" entry last: the latest twelve months at the current price (price, else md.price),
+    as on the guideline table. It carries "_period" (its label) and "_end" (ISO date). When no quarter has
+    been filed since the last 10-K, LTM is that fiscal year, at today's price."""
     from .scores import market_caps
     caps = market_caps(st, md) if md is not None else {}
     rat = ratios.compute(st, caps)
     fys = [p.label for p in st.periods if p.kind == "FY"][-years:]
+    out = _history_fy(st, rat, fys)
+    if ltm:
+        lt = ltm_metrics(st, price if price is not None else getattr(md, "price", None))
+        if lt:
+            out[LTM] = lt
+    return out
+
+
+def ltm_metrics(st: StatementSet, price: float | None) -> dict:
+    """The History metrics for the LTM period, multiples at the current price."""
+    lab = _ltm(st)
+    if lab is None:
+        return {}
+    sh = st.value("SharesOutstanding", lab) or st.value("DilutedShares", lab)
+    caps = {lab: price * sh} if price and sh else {}
+    r = dict(ratios.compute(st, caps).get(lab, {}))
+    per = next(p for p in st.periods if p.label == lab)
+    if per.kind == "FY":
+        r.update(_history_fy(st, {lab: r}, [lab])[lab])
+    else:
+        r["rev_yoy"] = r["eps_yoy"] = None     # needs the prior year's LTM, which the filings don't give
+        r["revenue"] = st.value("Revenue", lab)
+    r["_period"], r["_end"] = lab, per.end.date().isoformat()
+    return r
+
+
+def _history_fy(st: StatementSet, rat: dict, fys: list[str]) -> dict:
     out = {}
-    for i, lab in enumerate(fys):
+    for lab in fys:
         r = dict(rat.get(lab, {}))
         prev = st.prior_fy(lab)
         for k, sk in (("rev_yoy", "Revenue"), ("eps_yoy", "DilutedEPS")):
@@ -269,11 +400,40 @@ class CompsSet:
     """Saved per subject company (store analysis 'comps')."""
     peers: list[str] = field(default_factory=list)
     transactions: list[dict] = field(default_factory=list)
+    # How the implied value is set: basis (see BASES), peer statistic, per-multiple basis overrides,
+    # your normalized figures ($mm, by multiple key) and multiples left out of the blend
+    # (peer keys, or "deal:<key>" for transaction rows).
+    basis: str = "ltm"
+    stat: str = "median"
+    overrides: dict = field(default_factory=dict)
+    normalized: dict = field(default_factory=dict)
+    excluded: list[str] = field(default_factory=list)
 
     def body(self) -> dict:
-        return {"peers": list(self.peers), "transactions": [dict(t) for t in self.transactions]}
+        b = {"peers": list(self.peers), "transactions": [dict(t) for t in self.transactions]}
+        imp = {"basis": self.basis, "stat": self.stat, "overrides": dict(self.overrides),
+               "normalized": dict(self.normalized), "excluded": list(self.excluded)}
+        if imp != CompsSet().implied_settings():
+            b["implied"] = imp
+        return b
+
+    def implied_settings(self) -> dict:
+        return {"basis": self.basis, "stat": self.stat, "overrides": dict(self.overrides),
+                "normalized": dict(self.normalized), "excluded": list(self.excluded)}
+
+    def normalized_raw(self) -> dict:
+        """Your normalized figures in raw dollars (they're typed and saved in $mm)."""
+        return {k: v * 1e6 for k, v in self.normalized.items() if isinstance(v, (int, float))}
 
     @classmethod
     def from_body(cls, body: dict | None) -> "CompsSet":
         body = body or {}
-        return cls([str(p).upper() for p in body.get("peers", [])], [dict(t) for t in body.get("transactions", [])])
+        imp = body.get("implied") or {}
+        bases, stats_ = dict(BASES), dict(PEER_STATS)
+        return cls([str(p).upper() for p in body.get("peers", [])], [dict(t) for t in body.get("transactions", [])],
+                   imp.get("basis") if imp.get("basis") in bases else "ltm",
+                   imp.get("stat") if imp.get("stat") in stats_ else "median",
+                   {k: v for k, v in (imp.get("overrides") or {}).items() if k in IMPLIED and v in bases},
+                   {k: float(v) for k, v in (imp.get("normalized") or {}).items()
+                    if k in IMPLIED and isinstance(v, (int, float)) and not isinstance(v, bool)},
+                   [str(k) for k in imp.get("excluded") or []])

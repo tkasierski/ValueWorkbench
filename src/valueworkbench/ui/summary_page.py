@@ -37,7 +37,7 @@ def _big(text: str = "—") -> QLabel:
 
 
 NOT_DONE = "Not done yet"
-BLEND_ROWS = [(k, {"comps": "Comps (peer medians)"}.get(k, lab)) for k, lab in V.METHODS] + [
+BLEND_ROWS = [(k, {"comps": "Comps (peer multiples)"}.get(k, lab)) for k, lab in V.METHODS] + [
     ("reverse_dcf", "Reverse DCF (context)"), ("theoretical_loss", "Theoretical loss (context)")]
 METHOD_TAB = {"buffett": "BUFFETT STYLE", "model": "MODEL", "comps": "COMPS", "reverse_dcf": "REVERSE DCF",
               "theoretical_loss": "THEORETICAL LOSS"}
@@ -189,8 +189,8 @@ class SummaryPage(PanelPage):
         crow = QHBoxLayout()
         crow.addWidget(QLabel("Comps value from"))
         self.comps_basis = QComboBox()
-        self.comps_basis.setToolTip("Which peer-median multiple sets the comps value (peer medians are on the "
-                                    "Comps tab's Implied value panel)")
+        self.comps_basis.setToolTip("Which peer multiple sets the comps value. The basis (LTM, NTM, averages, "
+                                    "normalized) and peer statistic are set on the Comps tab's Implied value panel")
         self.comps_basis.currentIndexChanged.connect(self._edited)
         crow.addWidget(self.comps_basis, 1)
 
@@ -375,7 +375,7 @@ class SummaryPage(PanelPage):
         n_comps = len([x for x in self.inp.get("comps") or [] if x.get("per_share")])
         where = {"buffett": "Buffett Style tab: owner earnings in perpetuity (your saved inputs)",
                  "model": "Model tab: your DCF value per share",
-                 "comps": (f"Comps tab: {n_comps} peer-median multiples applied to this company's LTM"
+                 "comps": (f"Comps tab: {n_comps} peer multiples, on the basis and statistic set on the Comps tab"
                            if n_comps else "Comps tab: add peers to get a peer-implied value"),
                  "own": "Your own number, typed here"}
         for i, (k, _label) in enumerate(BLEND_ROWS):

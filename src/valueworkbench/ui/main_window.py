@@ -57,7 +57,8 @@ STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
 GROUPS = [("BUSINESS", ["OVERVIEW", "SEGMENTS", "MOAT", "MANAGEMENT", "OWNERSHIP"]),
           ("WHAT MATTERS", ["WHERE TO CARE", "CRITICAL FACTORS", "NEWS"]),
           ("VALUATION", ["BUFFETT STYLE", "MODEL", "REVERSE DCF", "BASE RATES", "THEORETICAL LOSS", "COMPS"]),
-          ("FINANCIALS", ["FINANCIALS", "RATIOS", "SUMMARY"]),
+          ("FINANCIALS", ["FINANCIALS", "RATIOS"]),
+          ("SUMMARY", ["SUMMARY"]),
           ("RECORD", ["DOCUMENTS", "NOTES", "JOURNAL"])]
 FUNCTIONS = [(name, True) for _g, names in GROUPS for name in names]
 GROUP_OF = {name: g for g, names in GROUPS for name in names}
@@ -549,8 +550,12 @@ class MainWindow(QMainWindow):
         self.h_chg = QLabel("")
         self.h_chg.setObjectName("Meta")
         self.h_chg.setFont(theme.mono_font(9))
+        self.h_mcap = QLabel("")
+        self.h_mcap.setObjectName("Meta")
+        self.h_mcap.setFont(theme.mono_font(9))
         pc.addWidget(self.h_price)
         pc.addWidget(self.h_chg)
+        pc.addWidget(self.h_mcap)
         lay.addLayout(pc)
         lay.addSpacing(10)
         self.save_btn = QPushButton("☆  Save to Names")
@@ -617,6 +622,16 @@ class MainWindow(QMainWindow):
             self.h_chg.setStyleSheet(f"color: {theme.ACCENT if d >= 0 else theme.RED}; background: transparent;")
         self.h_chg.setText(chg)
         self.h_price.setToolTip(f"Yahoo Finance, fetched {md.fetched_at[:16]}" if md else "")
+        mcap = None
+        if price and self.data and self.data.statements and self.data.statements.periods:
+            st = self.data.statements
+            last = st.periods[-1].label
+            sh = st.value("SharesOutstanding", last) or st.value("DilutedShares", last)
+            mcap = price * sh if sh else None
+        self.h_mcap.setText("" if not mcap else
+                            f"Mkt cap ${mcap / 1e12:,.2f}T" if mcap >= 1e12 else f"Mkt cap ${mcap / 1e9:,.1f}B"
+                            if mcap >= 1e9 else f"Mkt cap ${mcap / 1e6:,.0f}M")
+        self.h_mcap.setToolTip("Price x latest shares outstanding from the filings" if mcap else "")
 
     def _on_saved(self):
         from datetime import datetime
@@ -672,13 +687,9 @@ class MainWindow(QMainWindow):
             pass
         comps = []
         try:
-            from ..analysis import comps as C
-            peers = [r for _t, kind, r in self.comps._rows() if kind == "peer"]
-            if peers:
-                med = {k: C.stats([p.get(k) for p in peers])["median"] for k in C.IMPLIED}
-                names = {m[1]: m[0] for m in C.PEER_METRICS}
-                comps = [dict(r, label=names.get(r["key"], r["key"]))
-                         for r in C.implied(self.data.statements, med, self.market.price if self.market else None)]
+            # Same settings as the Comps tab's Implied value panel (basis, peer statistic, ticked rows).
+            if any(kind == "peer" for _t, kind, _r in self.comps._rows()):
+                comps = self.comps.implied_summary()
         except Exception:  # noqa: BLE001
             comps = []
         return {"cik": cik, "price": self.market.price if self.market else None, "bodies": bodies,
@@ -926,6 +937,7 @@ class MainWindow(QMainWindow):
         self.watch.reload()
         self._show_saved_state()
         self.h_price.setText("")
+        self.h_mcap.setText("")
         self.h_chg.setText("")
         saved = self.store.load_assumptions(data.cik, "overview") or {}
         self.overview.set_company(data.statements, saved.get("notes", ""))

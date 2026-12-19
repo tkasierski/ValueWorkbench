@@ -157,7 +157,7 @@ def _buffett(wb, fin: Fin, a, res):
              "Cash effect of working-capital changes", "D&A", "Additional WC requirement (yours)",
              "Buffett's operating cash flow", "PP&E capex", "Cash acquisitions", "Total capex",
              "Asset base (net PP&E + ROU)", "Asset intensity", "Growth capex", "Growth capex override (yours)",
-             "Maintenance capex", "Owner earnings override (yours)", "Owner earnings", "Owner earnings growth"]
+             "Maintenance capex override (yours)", "Maintenance capex", "Owner earnings override (yours)", "Owner earnings", "Owner earnings growth"]
     R = {name: top + 1 + i for i, name in enumerate(lines)}
     for name, r in R.items():
         ws.cell(row=r, column=1, value=name).font = BOLD if name == "Owner earnings" else Font()
@@ -194,9 +194,12 @@ def _buffett(wb, fin: Fin, a, res):
         _f(cell("Growth capex"),
            f"=IF({col}{R['Growth capex override (yours)']}<>\"\",{col}{R['Growth capex override (yours)']},"
            f"IFERROR($B${top + len(lines) + 3}*({col}{R['Sales']}-{col}{R['Prior fiscal-year sales']}),\"\"))", MM)
+        mov = (getattr(a, "maint_override", {}) or {}).get(p)
+        _input(cell("Maintenance capex override (yours)"), mov / 1e6 if mov is not None else None, MM)
+        mo_c = f"{col}{R['Maintenance capex override (yours)']}"
         _f(cell("Maintenance capex"),
-           f"=IF({meth}=\"da\",{col}{R['D&A']},IF({meth}=\"reported_ppe\",{col}{R['PP&E capex']},"
-           f"IFERROR(MAX({col}{R['Total capex']}-MAX({col}{R['Growth capex']},0),0),\"\")))", MM)
+           f"=IF({mo_c}<>\"\",{mo_c},IF({meth}=\"da\",{col}{R['D&A']},IF({meth}=\"reported_ppe\",{col}{R['PP&E capex']},"
+           f"IFERROR(MAX({col}{R['Total capex']}-MAX({col}{R['Growth capex']},0),0),\"\"))))", MM)
         ocf_r = R["Buffett's operating cash flow"]
         oov = a.oe_override.get(p) if hasattr(a, "oe_override") else None
         _input(cell("Owner earnings override (yours)"), oov / 1e6 if oov is not None else None, MM)

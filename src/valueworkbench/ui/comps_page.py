@@ -43,7 +43,7 @@ class PeerLoader(QObject):
 
 
 class CompsPage(PanelPage):
-    page_key = "comps"
+    page_key = "comps_v2"     # v2: Implied value moved to full width (drops the old saved layout once)
     changed = Signal(dict)          # body to save for this company
     copy_requested = Signal(str)    # cik of the company whose peer list to copy
 
@@ -104,10 +104,38 @@ class CompsPage(PanelPage):
 
         # implied values
         ic, il = card()
-        self.i_table = grid.table()
+        ib = QHBoxLayout()
+        ib.addWidget(QLabel("Apply multiples to"))
+        self.i_basis = QComboBox()
+        for k, label in C.BASES:
+            self.i_basis.addItem(label, k)
+        self.i_basis.setToolTip("The subject's figure each multiple is applied to. NTM uses consensus (revenue and "
+                                "EPS only). Normalized uses the figures you type in the 'Yours' column. A row's "
+                                "own Basis setting overrides this.")
+        self.i_basis.currentIndexChanged.connect(self._implied_settings_edited)
+        ib.addWidget(self.i_basis)
+        ib.addSpacing(12)
+        ib.addWidget(QLabel("Peer statistic"))
+        self.i_stat = QComboBox()
+        for k, label in C.PEER_STATS:
+            self.i_stat.addItem(label, k)
+        self.i_stat.setToolTip("Which point of the peer (and deal) distribution is applied to the subject")
+        self.i_stat.currentIndexChanged.connect(self._implied_settings_edited)
+        ib.addWidget(self.i_stat)
+        ib.addStretch()
+        il.addLayout(ib)
+        self.i_table = grid.table(editable=True)
+        self.i_table.verticalHeader().hide()
+        self.i_table.itemChanged.connect(self._implied_item_edited)
         il.addWidget(self.i_table, 1)
-        il.addWidget(grid.note("Median multiple x the subject's LTM metric. EV multiples subtract net debt; "
-                               "per diluted share. Upside vs the current price."))
+        self.i_blend = QLabel("")
+        self.i_blend.setWordWrap(True)
+        self.i_blend.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.i_blend.setStyleSheet(f"color: {theme.TEXT};")
+        il.addWidget(self.i_blend)
+        il.addWidget(grid.note("$mm. Ticked rows make the blend and the Summary tab's comps value. Blue = your "
+                               "normalized figures. Hover for every basis and the bridge."))
+        self._loading_imp = False
         p_i = self.add_panel("implied", "IMPLIED VALUE", ic, below=p_g)
 
         # history
@@ -122,9 +150,11 @@ class CompsPage(PanelPage):
         hl.addLayout(hb)
         self.h_table = grid.table(stick_right=True)
         hl.addWidget(self.h_table, 1)
-        hl.addWidget(grid.note("By fiscal year (multiples at each year-end price). The CV column is each company's "
-                               "own variation over the years shown: how stable its valuation or metric has been."))
-        p_h = self.add_panel("history", "HISTORY", hc, right_of=p_i)
+        hl.addWidget(grid.note("By fiscal year (multiples at each year-end price), then LTM at today's price (each "
+                               "company's LTM end differs: hover a cell). The CV column is each company's own "
+                               "variation over the fiscal years shown (LTM left out): how stable its valuation or "
+                               "metric has been."))
+        p_h = self.add_panel("history", "HISTORY", hc, below=p_g)
 
         # transactions
         tc, tl = card()
@@ -143,8 +173,7 @@ class CompsPage(PanelPage):
         tl.addWidget(grid.note("You fill this in (override by design): EV and the target's LTM figures at "
                                "announcement, in $mm. Multiples, stats and implied values are calculated. "
                                "Saved with this company."))
-        p_t = self.add_panel("transactions", "COMPARABLE TRANSACTIONS", tc, right_of=p_i)
-        self.tabifyDockWidget(p_t, p_h)
+        p_t = self.add_panel("transactions", "COMPARABLE TRANSACTIONS", tc, below=p_g)
 
         # trends vs peers
         rc, rl = card()
@@ -164,17 +193,39 @@ class CompsPage(PanelPage):
         rl.addWidget(self.r_chart, 1)
         self.r_table = grid.table(stick_right=True)
         rl.addWidget(self.r_table, 1)
-        rl.addWidget(grid.note("Years where the subject and 2+ peers reported. Gap = subject minus median "
-                               "(points for %). Rank 1 = highest. Description only; what it means is your call."))
+        rl.addWidget(grid.note("Years where the subject and 2+ peers reported, then LTM (each company's latest "
+                               "twelve months, multiples at today's price). Gap = subject minus median (points for "
+                               "%). Rank 1 = highest. Description only; what it means is your call."))
         rl.addWidget(grid.note("Reminder: read what each peer's management says about market share, margins and "
                                "pricing, and compare it with these numbers and with each other.", theme.AMBER))
-        p_r = self.add_panel("trends", "TRENDS VS PEERS", rc, right_of=p_i)
-        self.tabifyDockWidget(p_t, p_r)
-        p_h.raise_()
-        self.resizeDocks([p_peers, p_g], [260, 1300], Qt.Horizontal)
-        self.resizeDocks([p_g, p_i, p_r], [380, 460, 460], Qt.Vertical)
-        self.resizeDocks([p_i, p_h], [780, 520], Qt.Horizontal)
+        p_r = self.add_panel("trends", "TRENDS VS PEERS", rc, below=p_g)
+        # Implied value gets the full width (its settings and bridge columns need it); History, Trends and
+        # Transactions sit behind it as tabs (drag one out to see it side by side).
+        for d in (p_h, p_r, p_t):
+            self.tabifyDockWidget(p_i, d)
+        p_i.raise_()
+        self.resizeDocks([p_peers, p_g], [250, 1300], Qt.Horizontal)
+        self.resizeDocks([p_g, p_i], [330, 520], Qt.Vertical)
+        self._p_peers, self._p_g, self._p_i = p_peers, p_g, p_i
+        from .panels import layout_settings
+        self._size_on_show = not layout_settings().value(self.page_key)
         self.finish_layout()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self._size_on_show:
+            # Docks split by proportion of the size at build time; set the peer list's width once at the real size.
+            self._size_on_show = False
+            self._default_sizes()
+
+    def _default_sizes(self):
+        self.resizeDocks([self._p_peers, self._p_g], [250, max(self.width() - 250, 600)], Qt.Horizontal)
+        g = max(int(self.height() * 0.38), 220)
+        self.resizeDocks([self._p_g, self._p_i], [g, max(self.height() - g, 300)], Qt.Vertical)
+
+    def reset_layout(self):
+        super().reset_layout()
+        self._default_sizes()
 
     # ----- data in -----
     def set_companies(self, others: list[tuple[str, str]]):
@@ -186,6 +237,10 @@ class CompsPage(PanelPage):
     def set_subject(self, ticker: str, statements, body: dict | None):
         self.set = C.CompsSet.from_body(body)
         self.subject = [ticker, statements, None, None]
+        self._loading_imp = True
+        self.i_basis.setCurrentIndex(max(self.i_basis.findData(self.set.basis), 0))
+        self.i_stat.setCurrentIndex(max(self.i_stat.findData(self.set.stat), 0))
+        self._loading_imp = False
         self._refresh_list()
         self._render_txns()
         self._load([t for t in self.set.peers if t not in self.cache])
@@ -320,71 +375,237 @@ class CompsPage(PanelPage):
         self.render_history()
         self.render_trends()
 
-    def _render_implied(self, stats):
+    def _implied_rows(self, stats=None):
+        """(peer rows, deal rows) from C.implied with this company's settings; each row has a 'label'."""
+        if not (self.subject and self.subject[1] is not None):
+            return [], []
+        if stats is None:
+            peers = [r for _t, kind, r in self._rows() if kind == "peer"]
+            stats = {k: C.stats([p.get(k) for p in peers]) for k in C.IMPLIED}
         names = {m[1]: m[0] for m in C.PEER_METRICS}
-        rows = []
-        if self.subject and self.subject[1] is not None:
-            st, price = self.subject[1], self.subject[2]
-            med = {k: stats[k]["median"] for k in C.IMPLIED}
-            for r in C.implied(st, med, price):
-                rows.append(("Peers: " + names[r["key"]], r, stats[r["key"]]["cv"]))
-            tstats = self._txn_stats()
-            tmed = {k: tstats[k]["median"] for _, k, _b in C.TXN_MULTIPLES}
-            for r in C.implied(st, tmed, price):
-                rows.append(("Deals: " + names[r["key"]], r, tstats[r["key"]]["cv"]))
-        cols = ["Median multiple", "CV", "Subject LTM ($mm)", "Implied / share", "vs price"]
-        grid.reset(self.i_table, [r[0] for r in rows], cols)
-        for i, (_l, r, cv) in enumerate(rows):
-            word = C.cv_word(cv)
-            vals = [(grid.fmt(r["multiple"], "x"), None), (grid.fmt(cv, "n"), CV_COLOR.get(word)),
-                    (grid.fmt(r["metric"], "$"), None), (f"${r['per_share']:,.2f}" if r["per_share"] else "", theme.TEXT),
-                    (grid.fmt(r["upside"], "%"), None if r["upside"] is None else
-                     (theme.ACCENT if r["upside"] > 0 else theme.RED))]
-            for j, (text, color) in enumerate(vals):
-                self.i_table.setItem(i, j, grid.item(text, self.mono, color=color))
-        theme.fit_columns(self.i_table)
+        st, price, sset = self.subject[1], self.subject[2], self.set
+        norm = {C.IMPLIED[k][0]: v for k, v in sset.normalized_raw().items()}
+        figs = C.basis_figures(st, self._subject_md(), norm)
+        kw = dict(basis=sset.basis, overrides=sset.overrides, figures=figs)
+        pk = [k for k in C.IMPLIED if k in stats]
+        prow = C.implied(st, {k: stats[k][sset.stat] for k in pk}, price, **kw)
+        for r in prow:
+            r.update(label=names[r["key"]], cv=stats[r["key"]]["cv"], n=stats[r["key"]]["n"], group="peer",
+                     figures={b: figs.get(b, {}).get(C.IMPLIED[r["key"]][0]) for b, _ in C.BASES})
+        tstats = self._txn_stats()
+        drow = C.implied(st, {k: tstats[k][sset.stat] for _l, k, _b in C.TXN_MULTIPLES}, price, **kw) \
+            if self.set.transactions else []
+        for r in drow:
+            r.update(label=names[r["key"]], cv=tstats[r["key"]]["cv"], n=tstats[r["key"]]["n"], group="deal",
+                     figures={b: figs.get(b, {}).get(C.IMPLIED[r["key"]][0]) for b, _ in C.BASES})
+        return prow, drow
+
+    def implied_summary(self) -> list[dict]:
+        """What the Summary tab's comps value uses: the ticked peer rows, on this tab's settings."""
+        try:
+            prow, _d = self._implied_rows()
+        except Exception:  # noqa: BLE001
+            return []
+        stat = dict(C.PEER_STATS)[self.set.stat].lower()
+        return [dict(r, label=f"{r['label']} ({stat} x {C.BASIS_SHORT.get(r['basis'], r['basis'])})")
+                for r in prow if r["key"] not in self.set.excluded]
+
+    def _render_implied(self, stats):
+        self._loading_imp = True
+        try:
+            prow, drow = self._implied_rows(stats)
+            self._fill_implied(prow, drow)
+        finally:
+            self._loading_imp = False
+
+    def _fill_implied(self, prow, drow):
+        sset, t = self.set, self.i_table
+        stat_name = dict(C.PEER_STATS)[sset.stat]
+        rows = [("", r) for r in prow] + [("Deals: ", r) for r in drow]
+        cols = ["Multiple", "Basis", "Applied to", "Yours", stat_name, "CV", "EV", "Equity", "Per share", "vs price"]
+        grid.reset(t, ["" for _ in rows], cols)
+        tips = {"Multiple": "Peer multiples, then deal multiples. Tick = included in the blend below.",
+                "Basis": "What the multiple is applied to for this row. 'Default' follows the setting above.",
+                "Applied to": "The subject's figure the multiple is applied to, $mm (hover a cell for every basis)",
+                "Yours": "Your normalized figure for this metric, $mm. Used when the basis is Normalized.",
+                stat_name: f"The {stat_name.lower()} of the peer (or deal) multiples",
+                "CV": "Coefficient of variation of the peer (or deal) multiples",
+                "EV": "Multiple x figure, for EV multiples, $mm",
+                "Equity": "EV minus net debt (EV multiples), or multiple x figure (equity multiples), $mm",
+                "Per share": "Equity value / diluted shares (latest)"}
+        for j, c in enumerate(cols):
+            if c in tips:
+                t.horizontalHeaderItem(j).setToolTip(tips[c])
+        default_short = C.BASIS_SHORT[sset.basis]
+        for i, (prefix, r) in enumerate(rows):
+            peer = r["group"] == "peer"
+            ex_key = r["key"] if peer else "deal:" + r["key"]
+            name = QTableWidgetItem(prefix + r["label"])
+            name.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable | Qt.ItemIsSelectable)
+            name.setCheckState(Qt.Unchecked if ex_key in sset.excluded else Qt.Checked)
+            name.setData(Qt.UserRole, ex_key)
+            name.setToolTip(f"{r['n']} {'peers' if peer else 'deals'} with this multiple. Untick to leave it out "
+                            "of the blend" + (" and the Summary tab." if peer else "."))
+            t.setItem(i, 0, name)
+            # basis
+            if peer:
+                cb = QComboBox()
+                cb.addItem(f"{default_short} (default)", "")
+                for k, _label in C.BASES:
+                    cb.addItem(C.BASIS_SHORT[k], k)
+                cb.setCurrentIndex(max(cb.findData(sset.overrides.get(r["key"], "")), 0))
+                cb.setToolTip(t.horizontalHeaderItem(1).toolTip())
+                cb.currentIndexChanged.connect(lambda _i, k=r["key"], c=cb: self._override_edited(k, c.currentData()))
+                t.setCellWidget(i, 1, cb)
+                t.setItem(i, 1, ro(grid.item("")))
+            else:
+                t.setItem(i, 1, ro(grid.item(C.BASIS_SHORT[r["basis"]], color=theme.MUTED,
+                                             tip="Follows the peer row's basis for this multiple")))
+            fig_tip = "\n".join(f"{C.BASIS_NAMES[b]}: {grid.fmt(v, '$') or 'n/a'}" for b, v in r["figures"].items())
+            if r["metric"] is None:
+                t.setItem(i, 2, ro(grid.item("n/a", self.mono, color=theme.FAINT, tip=r["note"] + "\n\n" + fig_tip)))
+            else:
+                t.setItem(i, 2, ro(grid.item(grid.fmt(r["metric"], "$"), self.mono,
+                                             tip=(r["note"] + "\n\n" if r["note"] else "") + fig_tip)))
+            yours = sset.normalized.get(r["key"])
+            y = grid.item("" if yours is None else f"{yours:,.1f}", self.mono, color=theme.BLUE,
+                          tip=tips["Yours"])
+            if not peer:
+                y = ro(grid.item("" if yours is None else f"{yours:,.1f}", self.mono, color=theme.MUTED,
+                                 tip="Typed on the peer row"))
+            t.setItem(i, 3, y)
+            word = C.cv_word(r["cv"])
+            ps, up = r["per_share"], r["upside"]
+            bridge = ""
+            if ps is not None:
+                bridge = (f"{grid.fmt(r['multiple'], 'x')} x {grid.fmt(r['metric'], '$')} = "
+                          + (f"EV {grid.fmt(r['ev'], '$')} - net debt {grid.fmt(r['net_debt'], '$')} = " if r["is_ev"]
+                             else "") + f"equity {grid.fmt(r['equity'], '$')} ($mm) / "
+                          f"{r['shares'] / 1e6:,.1f}mm diluted shares = ${ps:,.2f}")
+            vals = [(grid.fmt(r["multiple"], "x"), None, ""), (grid.fmt(r["cv"], "n"), CV_COLOR.get(word), ""),
+                    (grid.fmt(r["ev"], "$"), None, bridge), (grid.fmt(r["equity"], "$"), None, bridge),
+                    (f"${ps:,.2f}" if ps is not None else "", theme.TEXT, bridge or r["note"]),
+                    (grid.fmt(up, "%"), None if up is None else (theme.ACCENT if up > 0 else theme.RED), "")]
+            for j, (text, color, tip) in enumerate(vals):
+                t.setItem(i, 4 + j, ro(grid.item(text, self.mono, color=color, tip=tip)))
+        theme.fit_columns(t)
+        combos = [t.cellWidget(i, 1) for i in range(t.rowCount()) if t.cellWidget(i, 1) is not None]
+        if combos:
+            fm = combos[0].fontMetrics()
+            need = max(fm.horizontalAdvance(combos[0].itemText(k)) for k in range(combos[0].count())) + 46
+            t.setColumnWidth(1, max(t.columnWidth(1), need))
+        price = self.subject[2] if self.subject else None
+
+        def line(name, rs, prefix):
+            b = C.blended(rs, {k[len(prefix):] for k in sset.excluded if k.startswith(prefix)} if prefix
+                          else {k for k in sset.excluded if ":" not in k})
+            if not b["n"]:
+                return f"{name}: nothing ticked with a value."
+            vs = (lambda v: f" ({v / price - 1:+.0%} vs price)") if price else (lambda v: "")
+            return (f"<b>{name}</b> ({b['n']} ticked): median <b>${b['median']:,.2f}</b>{vs(b['median'])}, "
+                    f"average ${b['mean']:,.2f}{vs(b['mean'])}")
+        parts = [line("Peer blend", prow, "")] if prow else []
+        if drow:
+            parts.append(line("Deal blend", drow, "deal:"))
+        if prow:
+            r0 = prow[0]
+            parts[0] += (f"<span style='color:{theme.FAINT}'>  ·  {stat_name.lower()} x {C.BASIS_SHORT[sset.basis]}"
+                         + (" (some rows overridden)" if sset.overrides else "")
+                         + f"  ·  net debt {grid.fmt(r0['net_debt'], '$')}, "
+                         + (f"{r0['shares'] / 1e6:,.1f}mm diluted shares" if r0["shares"] else "no share count")
+                         + "</span>")
+        self.i_blend.setText("<br>".join(parts))
+
+    def _implied_settings_edited(self, *_):
+        if self._loading_imp:
+            return
+        self.set.basis = self.i_basis.currentData() or "ltm"
+        self.set.stat = self.i_stat.currentData() or "median"
+        self._save()
+        self.render()
+
+    def _override_edited(self, key, basis):
+        if self._loading_imp:
+            return
+        if basis:
+            self.set.overrides[key] = basis
+        else:
+            self.set.overrides.pop(key, None)
+        self._save()
+        self.render()
+
+    def _implied_item_edited(self, it):
+        if self._loading_imp:
+            return
+        if it.column() == 0:
+            k = it.data(Qt.UserRole)
+            ex = it.checkState() != Qt.Checked
+            if ex and k not in self.set.excluded:
+                self.set.excluded.append(k)
+            elif not ex and k in self.set.excluded:
+                self.set.excluded.remove(k)
+        elif it.column() == 3:
+            key = (self.i_table.item(it.row(), 0).data(Qt.UserRole) or "")
+            if key.startswith("deal:"):
+                return
+            v = C._num(it.text())
+            if v is None:
+                self.set.normalized.pop(key, None)
+            else:
+                self.set.normalized[key] = v
+        else:
+            return
+        self._save()
+        # rebuild after Qt finishes the edit / check toggle
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0, self.render)
 
     def render_history(self, *_):
         key = self.h_metric.currentData()
         kind = next(k for _l, kk, k in C.HISTORY_METRICS if kk == key)
-        series = []
-        if self.subject and self.subject[1] is not None:
-            series.append((self.subject[0] + "  (subject)", C.history(self.subject[1], self._subject_md())))
-        for t in self.set.peers:
-            p = self.cache.get(t)
-            if p is not None and p.statements is not None:
-                series.append((t, C.history(p.statements, p.market)))
-        years = sorted({C.fiscal_year(lab) for _n, h in series for lab in h})[-10:]
-        grid.reset(self.h_table, [n for n, _ in series], years + ["CV"])
+        subj, peers = self._trend_inputs()
+        series = ([(self.subject[0] + "  (subject)", subj)] if self.subject and self.subject[1] is not None else []) \
+            + list(peers.items())
+        years = sorted({C.fiscal_year(lab) for _n, h in series for lab in h if lab != C.LTM})[-10:]
+        grid.reset(self.h_table, [n for n, _ in series], years + [C.LTM, "CV"])
+        self.h_table.horizontalHeaderItem(len(years)).setToolTip(
+            "Each company's latest twelve months (ends differ: hover a cell), multiples at today's price")
+        self.h_table.horizontalHeaderItem(len(years) + 1).setToolTip("Over the fiscal years shown; LTM left out")
         for i, (n, h) in enumerate(series):
-            by_year = {C.fiscal_year(lab): v for lab, v in h.items()}
+            by_year = {C.fiscal_year(lab): v for lab, v in h.items() if lab != C.LTM}
             vals = []
             for j, y in enumerate(years):
                 v = by_year.get(y, {}).get(key)
                 if v is not None:
                     vals.append(v)
                 self.h_table.setItem(i, j, grid.item(grid.fmt(v, kind), self.mono))
+            lt = h.get(C.LTM) or {}
+            self.h_table.setItem(i, len(years), grid.item(grid.fmt(lt.get(key), kind), self.mono, color=theme.TEXT,
+                                                          tip=ltm_tip(lt)))
             cv = statistics.stdev(vals) / abs(statistics.fmean(vals)) if len(vals) > 2 and statistics.fmean(vals) else None
-            self.h_table.setItem(i, len(years), grid.item(grid.fmt(cv, "n"), self.mono,
-                                                          color=CV_COLOR.get(C.cv_word(cv))))
+            self.h_table.setItem(i, len(years) + 1, grid.item(grid.fmt(cv, "n"), self.mono,
+                                                              color=CV_COLOR.get(C.cv_word(cv))))
             if "(subject)" in n:
                 self.h_table.verticalHeaderItem(i).setForeground(theme_brush(theme.ACCENT))
         theme.fit_columns(self.h_table)
 
     def _trend_inputs(self):
-        subj = C.history(self.subject[1], self._subject_md()) if self.subject and self.subject[1] is not None else {}
+        """History dicts (fiscal years + LTM at the current price) for the subject and each loaded peer."""
+        subj = C.history(self.subject[1], self._subject_md(), ltm=True, price=self.subject[2]) \
+            if self.subject and self.subject[1] is not None else {}
         peers = {}
         for t in self.set.peers:
             p = self.cache.get(t)
             if p is not None and p.statements is not None:
-                peers[t] = C.history(p.statements, p.market)
+                peers[t] = C.history(p.statements, p.market, ltm=True,
+                                     price=p.market.price if p.market else None)
         return subj, peers
 
     def render_trends(self, *_):
         key = self.r_metric.currentData()
         label, kind = next((l, k) for l, kk, k in C.HISTORY_METRICS if kk == key)
         subj, peers = self._trend_inputs()
-        tr = C.trends(subj, peers, key) if peers else {"rows": [], "summary": {"years": 0}}
+        tr = C.trends(subj, peers, key, years=11) if peers else {"rows": [], "summary": {"years": 0}}
         rows = tr["rows"]
         self.r_summary.setText(trend_sentence(label, kind, tr["summary"], len(peers)))
         name = self.subject[0] if self.subject else "Subject"
@@ -393,6 +614,9 @@ class CompsPage(PanelPage):
         lines = [(name, "subject"), ("Peer median", "median"), ("Gap vs median", "gap"), ("Rank", "rank"),
                  ("Peer 25th pct", "p25"), ("Peer 75th pct", "p75")]
         grid.reset(self.r_table, [l for l, _ in lines], cols)
+        if C.LTM in cols:
+            self.r_table.horizontalHeaderItem(cols.index(C.LTM)).setToolTip(
+                "Each company's latest twelve months (their LTM ends differ), multiples at today's price")
         better = (lambda g: g < 0) if key in C.LOWER_IS_BETTER else (lambda g: g > 0)
         for j, r in enumerate(rows):
             for i, (_l, f) in enumerate(lines):
@@ -482,6 +706,15 @@ class CompsPage(PanelPage):
         return self.set.body()
 
 
+def ltm_tip(lt: dict) -> str:
+    if not lt:
+        return "No LTM figures"
+    per, end = lt.get("_period", ""), lt.get("_end", "")
+    if per.startswith("FY"):
+        return f"LTM = {per} (no quarter filed since; ends {end}), multiples at today's price"
+    return f"{per} (ends {end}), multiples at today's price"
+
+
 def ro(it):
     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
     return it
@@ -512,7 +745,8 @@ def trend_sentence(label: str, kind: str, s: dict, n_peers: int) -> str:
            f"{_gap_text(l['gap'], kind)} in {l['year']}")
     if s["years"] > 1:
         out += f" ({s['direction']})"
-    out += f". Better than median ({side} it) in {s['better_years']} of {s['years']} years"
+    unit = "periods (fiscal years + LTM)" if l["year"] == C.LTM else "years"
+    out += f". Better than median ({side} it) in {s['better_years']} of {s['years']} {unit}"
     if s.get("peer_change") is not None:
         out += f"; peer median moved {_gap_text(s['peer_change'], kind)} over the period"
     out += f". {n_peers} peer{'s' if n_peers != 1 else ''}."
