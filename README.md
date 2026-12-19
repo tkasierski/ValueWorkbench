@@ -46,7 +46,7 @@ the results against your ROL template.
    .venv\Scripts\pip install -e ".[dev]"
    ```
 
-3. Start it with `run.bat`, or with `.venv\Scripts\valueworkbench`.
+3. Start it with `run.bat`, or with `.venv\Scripts\valueworkbench`. The first run puts a ValueWorkbench shortcut with the app icon on your Desktop (`make_shortcut.bat` redoes it).
 
 On first launch it asks for your SEC User-Agent (your name and email). SEC requires
 this from any tool that pulls its data.
