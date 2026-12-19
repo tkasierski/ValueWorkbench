@@ -57,7 +57,7 @@ STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
 GROUPS = [("BUSINESS", ["OVERVIEW", "SEGMENTS", "MOAT", "MANAGEMENT", "OWNERSHIP"]),
           ("WHAT MATTERS", ["WHERE TO CARE", "CRITICAL FACTORS", "NEWS"]),
           ("VALUATION", ["BUFFETT STYLE", "MODEL", "REVERSE DCF", "BASE RATES", "THEORETICAL LOSS", "COMPS"]),
-          ("CHECKS", ["RATIOS", "SUMMARY", "FINANCIALS"]),
+          ("FINANCIALS", ["FINANCIALS", "RATIOS", "SUMMARY"]),
           ("RECORD", ["DOCUMENTS", "NOTES", "JOURNAL"])]
 FUNCTIONS = [(name, True) for _g, names in GROUPS for name in names]
 GROUP_OF = {name: g for g, names in GROUPS for name in names}
@@ -469,6 +469,10 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Ctrl+K: ticker or CIK   |   Right-click a number to override it   |   Values in $mm except per share")
         self.store.listeners.append(self._on_saved)
         self.store.listeners.append(self.summary.request_refresh)     # any saved analysis -> Summary re-reads
+        from PySide6.QtWidgets import QApplication
+        from .metric_chart import RowChartFilter
+        self._row_chart = RowChartFilter(self._chart_series, lambda sid, add: self.open_chart(sid, add), self)
+        QApplication.instance().installEventFilter(self._row_chart)   # right-click a table row -> chart it
         QShortcut(QKeySequence("Ctrl+S"), self, activated=self._save_now)
         self.setWindowIcon(app_icon())
         QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: (self.command.setFocus(), self.command.selectAll()))
@@ -502,7 +506,8 @@ class MainWindow(QMainWindow):
         self.chip_checks.setObjectName("Chip")
         self.chip_checks.setCursor(Qt.PointingHandCursor)
         lay.addWidget(self.chip_checks)
-        for text, slot, primary in [("Portfolio", self.open_portfolio, False),
+        for text, slot, primary in [("Chart", lambda: self.open_chart(), False),
+                                    ("Portfolio", self.open_portfolio, False),
                                     ("Refresh SEC", lambda: self.load(True), False),
                                     ("Export to Excel", self.export, True),
                                     ("Settings", self.open_settings, False)]:
@@ -648,12 +653,15 @@ class MainWindow(QMainWindow):
                 "buffett", "model", "reverse_dcf", "theoretical_loss", "valuation_summary")
         bodies = {k: self.store.load_assumptions(cik, k) for k in keys}
         live = {"buffett": self.buffett, "model": self.model, "reverse_dcf": self.rdcf, "theoretical_loss": self.tloss}
-        for k, page in live.items():      # saved before results were stored with the inputs: use the open page's
-            if bodies.get(k) is not None and "_result" not in bodies[k]:
-                try:
-                    bodies[k] = dict(bodies[k], _result=page.body().get("_result") or {})
-                except Exception:  # noqa: BLE001
-                    pass
+        for k, page in live.items():
+            # The open page always holds this company's current result (also when you only saved a named
+            # version, or never edited the defaults), so it wins over whatever was last autosaved.
+            try:
+                res = page.body().get("_result")
+            except Exception:  # noqa: BLE001
+                res = None
+            if res:
+                bodies[k] = dict(bodies.get(k) or {}, _result=res)
         notes = (bodies.get("notes") or {}).get("text") or (bodies.get("overview") or {}).get("notes") or ""
         kill = None
         try:
@@ -1183,7 +1191,7 @@ class MainWindow(QMainWindow):
         self.docs.set_company(self.data.cik, self.data.filings, self.store.load_assumptions(self.data.cik, "documents"))
         self.mgmt.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "management"),
                            self.buffett.result, self.data.filings,
-                           self.model.result.history if self.model.result else [])
+                           self.model.result.history if self.model.result else [], facts=self.data.facts)
         self.wtc.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "where_to_care"),
                           self.data.segments, self._ke())
         self.wtc.set_versions(self.store.versions(self.data.cik, "where_to_care"))
@@ -1374,6 +1382,10 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         menu.addAction("Override value…", self.override)
         menu.addAction("Clear override", self.clear_override)
+        menu.addSeparator()
+        key = item.data(0, KEY_ROLE)
+        menu.addAction("Chart this line", lambda: self.open_chart(f"line:{key}"))
+        menu.addAction("Add line to current chart", lambda: self.open_chart(f"line:{key}", True))
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     # ----- checks + filed lines -----
@@ -1647,6 +1659,30 @@ class MainWindow(QMainWindow):
 
     def _cik_of(self, ticker: str):
         return next((c for c, t, _n, _u in self.store.companies() if (t or "").upper() == ticker.upper()), None)
+
+    def open_chart(self, series_id: str | None = None, add: bool = False):
+        """Metric chart window (non-modal), optionally with one series preselected."""
+        from .metric_chart import ChartWindow, inputs_from
+        if getattr(self, "chart_win", None) is None:
+            self.chart_win = ChartWindow(lambda: inputs_from(self), self.store, self)
+            self.chart_win.setWindowIcon(self.windowIcon())
+            self.store.listeners.append(self.chart_win.request_refresh)
+        self.chart_win.show_series(series_id, add)
+
+    def _chart_series(self):
+        """Series catalog for the right-click "Chart" menu, cached per company and save."""
+        from ..analysis import metric_series
+        from .metric_chart import inputs_from
+        if not self.data:
+            return []
+        stamp = (self.data.cik, id(self.data.statements), id(self.model.result), id(self.buffett.result),
+                 id(self.market))
+        if getattr(self, "_chart_cache", (None,))[0] != stamp:
+            inp = inputs_from(self)
+            cat = metric_series.catalog(inp["statements"], inp["model"], inp["caps"], inp["roic_fy"],
+                                        inp["buffett"]) if inp else []
+            self._chart_cache = (stamp, cat)
+        return self._chart_cache[1]
 
     def open_portfolio(self):
         if getattr(self, "portfolio", None) is None:

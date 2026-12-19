@@ -39,7 +39,7 @@ def test_gates_are_warnings_only():
     wide = {k: 5 for k in M.KEYS}
     wide["T2"] = 2
     s2 = M.score(card(wide))
-    assert any("Wide gate" in w for w in s2["warnings"])
+    assert any("Wide-moat check" in w for w in s2["warnings"])
 
 
 def test_base_rate():

@@ -57,7 +57,7 @@ MULTIPLE_KEYS = [m[1] for m in PEER_METRICS if m[3]]
 # Metrics available by fiscal year for the History panel.
 HISTORY_METRICS = [
     ("EV / revenue", "ev_rev", "x"), ("EV / EBITDA", "ev_ebitda", "x"), ("EV / EBIT", "ev_ebit", "x"),
-    ("P / E", "pe", "x"), ("Gross margin", "gross_margin", "%"), ("EBIT margin", "ebit_margin", "%"),
+    ("EV / FCFF", "ev_fcff", "x"), ("P / E", "pe", "x"), ("P / book", "pb", "x"), ("P / FCF", "pfcf", "x"), ("Gross margin", "gross_margin", "%"), ("EBIT margin", "ebit_margin", "%"),
     ("Net margin", "net_margin", "%"), ("ROE", "roe", "%"), ("ROIC", "roic", "%"),
     ("Revenue growth", "rev_yoy", "%"), ("EPS growth", "eps_yoy", "%"), ("Revenue ($mm)", "revenue", "$"),
     ("EBITDA margin", "ebitda_margin", "%"), ("Net debt / EBITDA", "nd_ebitda", "x"), ("Debt / equity", "de", "x"),

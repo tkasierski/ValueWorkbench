@@ -96,6 +96,8 @@ RATIOS = [
     ("Valuation", "EV / EBIT", "ev_ebit", "x"),
     ("Valuation", "EV / EBITDA", "ev_ebitda", "x"),
     ("Valuation", "EV / FCFF", "ev_fcff", "x"),
+    ("Valuation", "P / book", "pb", "x"),
+    ("Valuation", "P / FCF", "pfcf", "x"),
     ("Valuation", "Implied forward P/E (sustainable growth)", "fwd_pe", "x"),
     ("Valuation", "PEG (P/E / sustainable growth)", "peg", "n"),
     ("Valuation", "ROIC (%) / P/E", "roic_pe", "n"),
@@ -249,6 +251,9 @@ def compute(st: StatementSet, market_caps: dict | None = None, ke: float | None 
         r["ev_ebit"] = _d(ev, ebit) if ebit and ebit > 0 else None
         r["ev_ebitda"] = _d(ev, ebitda) if ebitda and ebitda > 0 else None
         r["ev_fcff"] = _d(ev, fcff) if fcff and fcff > 0 else None
+        eq, fcf = v("Equity"), v("FCF")
+        r["pb"] = _d(mcap, eq) if mcap and eq and eq > 0 else None
+        r["pfcf"] = _d(mcap, fcf) if mcap and fcf and fcf > 0 else None
         g = r["sgr"]
         r["fwd_pe"] = r["pe"] / (1 + g) if r["pe"] is not None and g is not None and g > -1 else None
         r["peg"] = r["pe"] / (g * 100) if r["pe"] is not None and g and g > 0 else None
