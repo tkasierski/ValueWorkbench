@@ -25,7 +25,8 @@ def st(tmp_path, monkeypatch, rol_payload):
 
 
 def template_assumptions():
-    return dcf.ModelAssumptions(price=37.26, rfr=0.05, erp=0.055, beta=0.67, cost_of_debt=0.06, marginal_tax=0.21,
+    return dcf.ModelAssumptions(price=37.26, rfr=0.05, erp=0.055, beta=0.67, cost_of_debt=0.06, kd_yours=True,
+                                marginal_tax=0.21,
                                 overrides={"growth_y1": 0.10, "growth_y2_5": 0.19, "margin_target": 0.15,
                                            "margin_year": 5, "terminal_growth": 0.03, "terminal_roic": 0.40})
 
@@ -100,3 +101,15 @@ def test_returns_history(st):
     assert fy["asset_turnover"] == pytest.approx(rev / avg_a)
     assert fy["ri"] == pytest.approx(ni - r.capital["ke"] * st.value("Equity", "FY2024"))
     assert fy["roic_spread"] == pytest.approx(fy["roic"] - r.capital["wacc"])
+
+
+def test_cost_of_debt_from_company(st):
+    a = template_assumptions()
+    a.kd_yours = False
+    a.cost_of_debt = None
+    r = dcf.compute(st, a)
+    sugg, why = dcf.cost_of_debt_suggestion(st)
+    assert r.capital["cost_of_debt"] == pytest.approx(sugg if sugg is not None else dcf.DEFAULT_KD)
+    assert r.capital["kd_source"] == why
+    # older saves (no kd_yours) drop the 6% placeholder and use the company's rate
+    assert dcf.ModelAssumptions.from_dict({"cost_of_debt": 0.06}).cost_of_debt is None

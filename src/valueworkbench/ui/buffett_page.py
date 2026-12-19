@@ -121,6 +121,12 @@ class BuffettPage(PanelPage):
         self.iwindow.valueChanged.connect(self._edited)
         self.rou = QCheckBox("Include lease ROU assets in asset base")
         self.rou.stateChanged.connect(self._edited)
+        self.oe_basis = QComboBox()
+        for k, v in (("average", "Average of the last N periods"), ("min10", "Lowest of the last 10 fiscal years"),
+                     ("yours", "My own number")):
+            self.oe_basis.addItem(v, k)
+        self.oe_basis.currentIndexChanged.connect(self._edited)
+        self.oe_yours = spin(-1e7, 1e7, 10, 1, " $mm")
         self.method = QComboBox()
         for k, v in MAINT_METHODS.items():
             self.method.addItem(v, k)
@@ -132,6 +138,8 @@ class BuffettPage(PanelPage):
         form.addRow("Discount rate (risk-free)", self.rate)
         form.addRow("Inflationary growth", self.growth)
         form.addRow("Required margin of safety", self.mos)
+        form.addRow("Owner earnings in the perpetuity", self.oe_basis)
+        form.addRow("Your owner earnings", self.oe_yours)
         form.addRow("Normalize over (periods)", self.window)
         form.addRow("Downside earnings hit", self.haircut)
         ll.addLayout(form)
@@ -253,6 +261,10 @@ class BuffettPage(PanelPage):
         self.mos.setValue(a.required_mos * 100)
         self.haircut.setValue(a.downside_haircut * 100)
         self.window.setValue(a.window)
+        self.oe_basis.setCurrentIndex(max(self.oe_basis.findData(a.oe_basis), 0))
+        self.oe_yours.setValue((a.oe_yours or 0) / 1e6)
+        self.oe_yours.setEnabled(a.oe_basis == "yours")
+        self.window.setEnabled(a.oe_basis == "average")
         self.iwindow.setValue(a.intensity_window)
         self.rou.setChecked(a.include_rou_in_assets)
         self.method.setCurrentIndex(max(self.method.findData(a.maint_method), 0))
@@ -268,6 +280,10 @@ class BuffettPage(PanelPage):
         a.required_mos = self.mos.value() / 100
         a.downside_haircut = self.haircut.value() / 100
         a.window = self.window.value()
+        a.oe_basis = self.oe_basis.currentData()
+        a.oe_yours = self.oe_yours.value() * 1e6 if a.oe_basis == "yours" else a.oe_yours
+        self.oe_yours.setEnabled(a.oe_basis == "yours")
+        self.window.setEnabled(a.oe_basis == "average")
         a.intensity_window = self.iwindow.value()
         a.include_rou_in_assets = self.rou.isChecked()
         a.maint_method = self.method.currentData()
@@ -419,7 +435,9 @@ class BuffettPage(PanelPage):
         self.s_pvgo.set(pct(r.pvgo_pct_price), bad if (r.pvgo_pct_price or 0) > 0.70 else None)
         self.s_ret.set(pct(r.expected_return_price))
         w = ", ".join(r.window_periods)
-        self.s_oe.setText(f"Normalized owner earnings {mm(r.normalized_oe)}mm (avg of {w}) · "
+        basis = {"average": f"avg of {w}", "min10": f"lowest of last 10 FY: {w}", "yours": "your number"}
+        self.s_oe.setText(f"Owner earnings in the perpetuity {mm(r.normalized_oe)}mm "
+                          f"({basis.get(self.a.oe_basis, w)}) · "
                           f"{(r.shares or 0) / 1e6:,.1f}mm diluted shares · avg asset intensity {pct(r.avg_intensity)}. "
                           f"PVGO above 70% of price is your automatic no-go.")
         for i, n in enumerate((3, 5, 7, 10)):

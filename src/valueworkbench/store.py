@@ -262,20 +262,45 @@ class Store:
     def versions(self, cik: str, analysis: str) -> list[tuple[str, str, dict]]:
         """Your saved versions plus the last state of each day you worked on it, newest first.
 
-        Returns (kind, created_at, body) with kind "saved" or "auto".
+        Returns (kind, created_at, body) with kind "saved" or "auto". Each body carries
+        "_version_ids" (the assumptions row ids that make up that entry, for delete_version) and
+        the entry holding the current working copy carries "_current": True.
         """
         import json
-        out = [("saved", c, json.loads(b)) for c, b in self.db.execute(
-            "SELECT created_at, body FROM assumptions WHERE cik=? AND analysis=? ORDER BY id DESC",
-            (cik, analysis + ":version"))]
-        seen = set()
-        for c, b in self.db.execute("SELECT created_at, body FROM assumptions WHERE cik=? AND analysis=? "
-                                    "ORDER BY id DESC", (cik, analysis)):
+        out = []
+        for i, c, b in self.db.execute(
+                "SELECT id, created_at, body FROM assumptions WHERE cik=? AND analysis=? ORDER BY id DESC",
+                (cik, analysis + ":version")):
+            out.append(("saved", c, dict(json.loads(b), _version_ids=[i])))
+        days: dict[str, tuple] = {}
+        latest = None
+        for i, c, b in self.db.execute("SELECT id, created_at, body FROM assumptions WHERE cik=? AND analysis=? "
+                                       "ORDER BY id DESC", (cik, analysis)):
+            latest = i if latest is None else latest
             day = c[:10]
-            if day not in seen:
-                seen.add(day)
-                out.append(("auto", c, json.loads(b)))
+            if day not in days:
+                days[day] = (c, json.loads(b), [i])
+            else:
+                days[day][2].append(i)          # earlier states that day: hidden, removed with the entry
+        for c, body, ids in days.values():
+            body = dict(body, _version_ids=ids)
+            if latest in ids:
+                body["_current"] = True
+            out.append(("auto", c, body))
         return sorted(out, key=lambda x: x[1], reverse=True)
+
+    def delete_version(self, cik: str, analysis: str, version_id: int) -> bool:
+        """Delete one past version: the single assumptions row with this id (a named version or a
+        past auto-saved state of this company's analysis). The current working copy (the latest
+        state, which load_assumptions returns) is never deleted. Returns True if a row went."""
+        latest = self.db.execute("SELECT MAX(id) FROM assumptions WHERE cik=? AND analysis=?",
+                                 (cik, analysis)).fetchone()[0]
+        if latest is not None and int(version_id) == latest:
+            return False
+        cur = self.db.execute("DELETE FROM assumptions WHERE id=? AND cik=? AND analysis IN (?, ?)",
+                              (int(version_id), cik, analysis, analysis + ":version"))
+        self.db.commit()
+        return bool(cur.rowcount)
 
     def load_assumptions(self, cik: str, analysis: str) -> dict | None:
         import json

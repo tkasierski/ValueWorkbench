@@ -363,17 +363,25 @@ class MainWindow(QMainWindow):
         self.buffett.fetch_price.connect(self._fetch_price)
         self.buffett.versions.save_requested.connect(lambda note: self._save_version("buffett", note))
         self.buffett.versions.open_requested.connect(lambda body: self._open_version("buffett", body))
+        self.buffett.versions.delete_requested.connect(lambda ids: self._delete_versions("buffett", ids))
         self.segments = SegmentsPage()
         self.moat = MoatPage()
         self.moat.changed.connect(self._save_moat)
         self.moat.versions.save_requested.connect(lambda note: self._save_version("moat", note))
         self.moat.versions.open_requested.connect(lambda body: self._open_version("moat", body))
+        self.moat.versions.delete_requested.connect(lambda ids: self._delete_versions("moat", ids))
         self.model = ModelPage()
         self.model.changed.connect(lambda body: self._save_analysis("model", body))
         self.model.versions.save_requested.connect(lambda note: self._save_version("model", note))
         self.model.versions.open_requested.connect(lambda body: self._open_version("model", body))
+        self.model.versions.delete_requested.connect(lambda ids: self._delete_versions("model", ids))
         self.ratios = RatiosPage()
         self.summary = SummaryPage()
+        self.summary.source = self._summary_inputs
+        self.summary.changed.connect(
+            lambda body: self.data and self.store.save_assumptions(self.data.cik, "valuation_summary", body))
+        self.summary.target_requested.connect(self._set_target)
+        self.summary.go_tab.connect(lambda name: self.tabs.setCurrentIndex([n for n, _ in FUNCTIONS].index(name)))
         self.comps = CompsPage(self._load_peer)
         self.comps.changed.connect(lambda body: self._save_analysis("comps", body))
         self.comps.copy_requested.connect(self._copy_peers)
@@ -381,6 +389,7 @@ class MainWindow(QMainWindow):
         self.wtc.changed.connect(self._save_wtc)
         self.wtc.versions.save_requested.connect(lambda note: self._save_version("where_to_care", note))
         self.wtc.versions.open_requested.connect(lambda body: self._open_version("where_to_care", body))
+        self.wtc.versions.delete_requested.connect(lambda ids: self._delete_versions("where_to_care", ids))
         self.factors = FactorsPage()
         self.factors.changed.connect(lambda body: self._save_analysis("factors", body))
         self.mgmt = ManagementPage()
@@ -454,6 +463,7 @@ class MainWindow(QMainWindow):
         self._fin_docks(False)
         self.statusBar().showMessage("Ctrl+K: ticker or CIK   |   Right-click a number to override it   |   Values in $mm except per share")
         self.store.listeners.append(self._on_saved)
+        self.store.listeners.append(self.summary.request_refresh)     # any saved analysis -> Summary re-reads
         QShortcut(QKeySequence("Ctrl+S"), self, activated=self._save_now)
         self.setWindowIcon(app_icon())
         QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: (self.command.setFocus(), self.command.selectAll()))
@@ -615,6 +625,51 @@ class MainWindow(QMainWindow):
             self.store.save_assumptions(self.data.cik, "targets", body)
         self._show_target_status()
         self.watch.reload()
+
+    def _set_target(self, key: str, value: float):
+        """From the Summary page's valuation blend, only when you click its button."""
+        box = self.t_price if key == "price_target" else self.t_buy
+        if self.data and value > 0:
+            box.setValue(value)
+            self._save_targets()
+            self.statusBar().showMessage(f"{'Price' if key == 'price_target' else 'Buy'} target set to ${value:,.2f}.", 5000)
+
+    def _summary_inputs(self) -> dict | None:
+        """Your saved work for the Summary page: the latest saved body of each analysis, plus live context."""
+        if not self.data:
+            return None
+        cik = self.data.cik
+        keys = ("moat", "management", "where_to_care", "factors", "journal", "notes", "overview", "targets",
+                "buffett", "model", "reverse_dcf", "theoretical_loss", "valuation_summary")
+        bodies = {k: self.store.load_assumptions(cik, k) for k in keys}
+        live = {"buffett": self.buffett, "model": self.model, "reverse_dcf": self.rdcf, "theoretical_loss": self.tloss}
+        for k, page in live.items():      # saved before results were stored with the inputs: use the open page's
+            if bodies.get(k) is not None and "_result" not in bodies[k]:
+                try:
+                    bodies[k] = dict(bodies[k], _result=page.body().get("_result") or {})
+                except Exception:  # noqa: BLE001
+                    pass
+        notes = (bodies.get("notes") or {}).get("text") or (bodies.get("overview") or {}).get("notes") or ""
+        kill = None
+        try:
+            from ..analysis import journal as J
+            crit = self.journal.criteria
+            kill = [crit[i]["text"] for i in J.tripped(crit, self.journal.metrics)]
+        except Exception:  # noqa: BLE001
+            pass
+        comps = []
+        try:
+            from ..analysis import comps as C
+            peers = [r for _t, kind, r in self.comps._rows() if kind == "peer"]
+            if peers:
+                med = {k: C.stats([p.get(k) for p in peers])["median"] for k in C.IMPLIED}
+                names = {m[1]: m[0] for m in C.PEER_METRICS}
+                comps = [dict(r, label=names.get(r["key"], r["key"]))
+                         for r in C.implied(self.data.statements, med, self.market.price if self.market else None)]
+        except Exception:  # noqa: BLE001
+            comps = []
+        return {"cik": cik, "price": self.market.price if self.market else None, "bodies": bodies,
+                "notes_text": notes, "kill": kill, "comps": comps}
 
     def _show_target_status(self):
         price = self.market.price if self.market else None
@@ -1066,6 +1121,13 @@ class MainWindow(QMainWindow):
         self._refresh_versions(analysis)
         self.statusBar().showMessage("Version saved.")
 
+    def _delete_versions(self, analysis: str, ids: list):
+        if not self.data:
+            return
+        n = sum(self.store.delete_version(self.data.cik, analysis, i) for i in ids)
+        self._refresh_versions(analysis)
+        self.statusBar().showMessage("Selected versions deleted." if n else "Nothing deleted.")
+
     def _open_version(self, analysis: str, body: dict):
         if not self.data:
             return
@@ -1108,6 +1170,7 @@ class MainWindow(QMainWindow):
         self.rdcf.set_model(self.model.result, None)
         self._refresh_moat()
         self.summary.set_data(self.data.statements, self.data.profile)
+        self.summary.request_refresh()
         self.moat.set_card(self.store.load_assumptions(self.data.cik, "moat"), self._moat_others())
         self.moat.set_versions(self.store.versions(self.data.cik, "moat"))
         self.docs.set_company(self.data.cik, self.data.filings, self.store.load_assumptions(self.data.cik, "documents"))
@@ -1133,6 +1196,11 @@ class MainWindow(QMainWindow):
         self.comps.set_subject(self.data.ticker or self.data.cik, self.data.statements,
                                self.store.load_assumptions(self.data.cik, "comps"))
         self._refresh_journal_metrics()
+        # A rebuild (filings arriving, a mapping change) clears the market-based views above; put the
+        # market data we already have back, or Comps history / Model beta / loss stats stay blank.
+        md = getattr(self, "market", None)
+        if md is not None and md.ticker == (self.data.ticker or "").upper():
+            self.on_market(md, None)
 
     def show_group(self, group: str):
         """Show only this group's tabs and open the page last used in it (else its first)."""

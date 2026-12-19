@@ -19,8 +19,42 @@ from datetime import date
 
 from ..edgar.statements import StatementSet
 
-GRADES = [("capital", "Capital allocation skill"), ("alignment", "Alignment through pay"),
-          ("candor", "Honesty and candor"), ("owner", "Owner orientation")]
+# Your grades (0-5 each, or not graded), grouped into pillars for the summary score. The first four keys are
+# the original four grades, so old saved assessments load unchanged. Akre: integrity, talent, owner orientation;
+# Klarman: alignment, honesty, capital allocation skill.
+PILLARS = [("capital_alloc", "Capital allocation", 30), ("candor_comm", "Candor & communication", 20),
+           ("alignment_pay", "Alignment & pay", 20), ("execution", "Operating execution", 15),
+           ("integrity", "Integrity", 15)]
+CRITERIA = [  # (key, pillar, label, what to look at)
+    ("capital", "capital_alloc", "Capital allocation skill",
+     "Reinvestment and M&A record: incremental ROIC, impairments vs what was paid."),
+    ("payout", "capital_alloc", "Buybacks and dividends discipline",
+     "Buy back below value, not at highs; dividends sized to the business."),
+    ("prudence", "capital_alloc", "Balance-sheet prudence",
+     "Leverage kept where a bad year can't force their hand."),
+    ("candor", "candor_comm", "Honesty and candor",
+     "Letters and calls: own mistakes, give bad news plainly. Salesperson or partner?"),
+    ("guidance", "candor_comm", "Promises kept / guidance record",
+     "What they said ~5 years ago vs what happened. Sandbag, hit, or overpromise?"),
+    ("alignment", "alignment_pay", "Alignment through pay",
+     "Pay metrics (per-share value, ROIC) vs EPS / adjusted EBITDA; materiality vs NI and FCF."),
+    ("owner", "alignment_pay", "Owner orientation",
+     "Insider ownership, founder mindset, governance that treats minority owners fairly."),
+    ("dilution", "alignment_pay", "Stock comp and dilution restraint",
+     "Net share count; how much of the buyback just offsets comp."),
+    ("operating", "execution", "Operating execution",
+     "Margins, share and returns vs peers; do they hit their own plans?"),
+    ("talent", "execution", "Talent and succession depth",
+     "Bench strength, CFO turnover, culture."),
+    ("integrity_grade", "integrity", "Integrity and character",
+     "Related-party dealings, promotional behaviour, how they treat staff, customers, regulators."),
+    ("accounting", "integrity", "Accounting conservatism",
+     "GAAP vs their 'adjusted' metric, recurring 'one-time' charges, restatements, auditor changes."),
+]
+GRADES = [(k, label) for k, _p, label, _h in CRITERIA]
+PILLAR_OF = {k: p for k, p, _l, _h in CRITERIA}
+CONF = ["High", "Medium", "Low"]
+BANDS = [(85, "Exceptional"), (70, "Good"), (50, "Average"), (30, "Weak"), (0, "Poor")]
 ITEM_FLAGS = {"5.02": "Director / officer departure or appointment", "4.01": "Auditor change",
               "4.02": "Non-reliance on past financials (restatement)", "2.06": "Material impairment",
               "2.05": "Exit / restructuring costs", "2.01": "Acquisition or disposition completed"}
@@ -35,8 +69,9 @@ GOV_FIELDS = [("insider_pct", "Insider ownership (% of shares)"), ("founder", "F
 
 
 def blank() -> dict:
-    return {"grades": {k: {"grade": None, "note": ""} for k, _ in GRADES}, "verdict": "", "neo": [],
-            "gov": {k: "" for k, _ in GOV_FIELDS}, "candor_log": "", "guidance_log": ""}
+    return {"grades": {k: {"grade": None, "note": "", "conf": "Medium"} for k, _ in GRADES}, "verdict": "", "neo": [],
+            "gov": {k: "" for k, _ in GOV_FIELDS}, "candor_log": "", "guidance_log": "",
+            "weights": {p: w for p, _l, w in PILLARS}, "red_flag": {"on": False, "note": ""}}
 
 
 def normalize(body: dict | None) -> dict:
@@ -46,8 +81,8 @@ def normalize(body: dict | None) -> dict:
             for g, d in (v or {}).items():
                 if g in out["grades"]:
                     out["grades"][g].update(d or {})
-        elif k == "gov":
-            out["gov"].update(v or {})
+        elif k in ("gov", "weights", "red_flag"):
+            out[k].update(v or {})
         elif k in out:
             out[k] = v
     return out
@@ -204,3 +239,58 @@ def incremental_roic(model_history: list[dict], years: int = 5):
     d_nopat = fy[-1]["nopat"] - fy[-1 - years]["nopat"]
     d_ic = fy[-2]["ic"] - fy[-2 - years]["ic"]
     return d_nopat / d_ic if d_ic and d_ic > 0 else None
+
+
+# ----- summary score: built only from YOUR grades and weights -----
+def band(s: float) -> str:
+    return next(label for lo, label in BANDS if s >= lo)
+
+
+def score(mg: dict, filing_flags_list: list[dict] | None = None) -> dict:
+    """Weighted average of the criteria you graded, 0-100. Each pillar's weight is split evenly across its
+    criteria; ungraded criteria are left out (the remaining weights are rescaled), never counted as zero.
+    Low-confidence grades count as entered but are listed so the card can mark them. Integrity red flags are
+    warnings next to the score: nothing here caps or changes it."""
+    grades, weights = mg.get("grades") or {}, mg.get("weights") or {}
+    n_in = {p: sum(1 for k in PILLAR_OF if PILLAR_OF[k] == p) for p, _l, _w in PILLARS}
+    num = den = 0.0
+    pillars = {}
+    for p, label, default in PILLARS:
+        w = weights.get(p, default)
+        w = max(float(w), 0.0) if isinstance(w, (int, float)) else float(default)
+        ks = [k for k in PILLAR_OF if PILLAR_OF[k] == p]
+        got = [(k, grades.get(k, {}).get("grade")) for k in ks]
+        got = [(k, g) for k, g in got if isinstance(g, (int, float))]
+        sub = round(sum(g for _k, g in got) / len(got) / 5 * 100, 1) if got else None
+        pillars[p] = {"label": label, "weight": w, "score": sub, "graded": len(got), "of": len(ks)}
+        for _k, g in got:
+            num += w / n_in[p] * g / 5
+            den += w / n_in[p]
+    graded = sum(v["graded"] for v in pillars.values())
+    s = round(num / den * 100, 1) if den > 0 else None
+    low = [k for k in PILLAR_OF if isinstance(grades.get(k, {}).get("grade"), (int, float))
+           and grades.get(k, {}).get("conf") == "Low"]
+    return {"score": s, "band": band(s) if s is not None else "", "graded": graded, "of": len(CRITERIA),
+            "pillars": pillars, "low_conf": low, "warnings": red_flags(mg, filing_flags_list)}
+
+
+def red_flags(mg: dict, filing_flags_list: list[dict] | None = None) -> list[str]:
+    """Integrity warnings. Your own flag and grades first; then red-level filings on record as evidence to weigh
+    (they don't grade anything for you)."""
+    out = []
+    rf = mg.get("red_flag") or {}
+    if rf.get("on"):
+        out.append("Integrity red flag (yours)" + (f": {rf['note'].strip()}" if (rf.get("note") or "").strip()
+                                                   else "") + ".")
+    labels = dict(GRADES)
+    for k in ("integrity_grade", "accounting"):
+        g = (mg.get("grades") or {}).get(k, {}).get("grade")
+        if isinstance(g, (int, float)) and g <= 1:
+            out.append(f"{labels[k]} graded {g}/5.")
+    reds = [f for f in (filing_flags_list or []) if f.get("level") == "red"]
+    if reds:
+        out.append(f"On file: {len(reds)} red filing flag{'s' if len(reds) > 1 else ''} "
+                   f"({', '.join(sorted({f['what'] for f in reds}))}). Is it in your integrity grade?")
+    if out:
+        out.append("One integrity problem can outweigh everything else: the score is not capped for it.")
+    return out

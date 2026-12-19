@@ -79,6 +79,8 @@ class StatementSet:
     # Older fiscal years loaded in the background but not shown, so the first shown year still
     # gets averages, growth, beginning-of-year returns and a full 10-year CAGR.
     lookback: list[Period] = field(default_factory=list)
+    # Disclosed rates (weighted-average interest on debt), latest 10-K: {"lt": (rate, end), "st": (rate, end)}
+    debt_rates: dict = field(default_factory=dict)
 
     def fy_labels(self, include_lookback: bool = True) -> list[str]:
         fys = [p.label for p in self.periods if p.kind == "FY"]
@@ -419,6 +421,7 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
                     cells[(d.key, p.label)] = cell
 
     _fill_totals(lookback + periods, cells)
+    rates = _debt_rates(facts) if facts is not None and not facts.empty else {}
     for p in lookback + periods:
         # A combined "change in operating capital" line already includes the detail lines (KO files
         # the combined line on the face, the detail in notes): use it alone, never both.
@@ -426,7 +429,9 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
         if oc is not None and oc.value is not None and ("WCCashEffect", p.label) in cells:
             cells[("WCCashEffect", p.label)] = Cell(-oc.value, [], derived_from=["ChgOperatingCapital"])
     _flag_stopped(items, periods, cells)
-    return StatementSet(cik, name, periods, cells, ltm_parts, ltm_end, last_fy_end, lookback)
+    out = StatementSet(cik, name, periods, cells, ltm_parts, ltm_end, last_fy_end, lookback)
+    out.debt_rates = rates
+    return out
 
 
 def _fill_totals(periods, cells) -> None:
@@ -489,3 +494,24 @@ def to_edgar_raw(facts: pd.DataFrame, statements: StatementSet, keys: list[str] 
 def _sum_keys() -> set:
     from .mapping import SUM_KEYS
     return SUM_KEYS
+
+
+RATE_TAGS = {"lt": ["LongTermDebtWeightedAverageInterestRate", "LongtermDebtWeightedAverageInterestRate",
+                    "DebtWeightedAverageInterestRate"],
+             "st": ["ShortTermDebtWeightedAverageInterestRate", "ShortTermDebtWeightedAverageInterestRate1",
+                    "CommercialPaperWeightedAverageInterestRate"]}
+
+
+def _debt_rates(facts: pd.DataFrame) -> dict:
+    """Weighted-average interest rates the company discloses on its debt (latest 10-K)."""
+    out = {}
+    tenk = facts[_is_form(facts["form"], "10-K") & facts["val"].notna() & facts["end"].notna()]
+    for k, tags in RATE_TAGS.items():
+        for tag in tags:
+            t = tenk[(tenk["tag"] == tag) & (tenk["taxonomy"] == "us-gaap")]
+            if not t.empty:
+                r = t.sort_values(["end", "filed"]).iloc[-1]
+                if 0 < float(r["val"]) < 0.5:
+                    out[k] = (float(r["val"]), pd.Timestamp(r["end"]), tag)
+                    break
+    return out

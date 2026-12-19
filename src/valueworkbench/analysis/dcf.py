@@ -68,7 +68,8 @@ class ModelAssumptions:
     erp: float = 0.055
     beta: float | None = None             # None: use the 5y beta vs the S&P 500 when known
     extra_premium: float = 0.0
-    cost_of_debt: float = 0.06
+    cost_of_debt: float | None = None     # None: the company's own rate (see cost_of_debt_suggestion)
+    kd_yours: bool = False                # True once you type your own pre-tax cost of debt
     marginal_tax: float = 0.21
     overrides: dict = field(default_factory=dict)   # driver key -> value (blank = suggested)
     note: str = ""
@@ -78,7 +79,53 @@ class ModelAssumptions:
 
     @classmethod
     def from_dict(cls, d: dict) -> "ModelAssumptions":
-        return cls(**{k: d[k] for k in cls.__dataclass_fields__ if k in d})
+        a = cls(**{k: d[k] for k in cls.__dataclass_fields__ if k in d})
+        if not a.kd_yours:          # older saves stored the old 6% placeholder: use the company's rate
+            a.cost_of_debt = None
+        return a
+
+
+DEFAULT_KD = 0.06
+
+
+def cost_of_debt_suggestion(st: StatementSet) -> tuple[float | None, str]:
+    """Pre-tax cost of debt from the company's own numbers.
+
+    1. The weighted-average interest rates it discloses (10-K), weighted by long-term and
+       short-term debt outstanding.
+    2. Otherwise interest expense / average total debt over the last fiscal year.
+    """
+    fys = [p.label for p in st.periods if p.kind == "FY"]
+    if not fys:
+        return None, ""
+    fy = fys[-1]
+    v = lambda k, p=fy: st.value(k, p) or 0.0
+    lt_amt, st_amt = v("LTDebt") + v("CurrentDebt"), v("ShortTermBorrowings")
+    rates = getattr(st, "debt_rates", {}) or {}
+    fresh = {k: r for k, r in rates.items()
+             if st.last_fy_end is None or abs((r[1] - st.last_fy_end).days) < 400}
+    if fresh:
+        parts = []
+        if "lt" in fresh and lt_amt > 0:
+            parts.append((fresh["lt"][0], lt_amt, "long-term"))
+        if "st" in fresh and st_amt > 0:
+            parts.append((fresh["st"][0], st_amt, "short-term"))
+        if not parts:   # a rate but no matching balance: use it as is
+            k = "lt" if "lt" in fresh else "st"
+            parts = [(fresh[k][0], 1.0, "long-term" if k == "lt" else "short-term")]
+        tot = sum(w for _r, w, _n in parts)
+        rate = sum(r * w for r, w, _n in parts) / tot
+        detail = ", ".join(f"{n} {r:.2%}" + (f" on ${w / 1e6:,.0f}mm" if w > 1 else "") for r, w, n in parts)
+        return rate, f"Weighted-average interest rate the company discloses ({fy} 10-K): {detail}."
+    ie = st.value("InterestExpense", fy)
+    prev = st.prior_fy(fy)
+    d1, d0 = st.value("TotalDebt", fy), st.value("TotalDebt", prev) if prev else None
+    avg = ((d1 or 0) + (d0 if d0 is not None else d1 or 0)) / 2
+    if ie and avg > 0 and 0.003 < abs(ie) / avg < 0.25:
+        return abs(ie) / avg, (f"Interest expense / average debt, {fy} (${abs(ie) / 1e6:,.0f}mm on "
+                               f"${avg / 1e6:,.0f}mm). The company doesn't disclose a weighted-average rate.")
+    return None, ("No disclosed rate and no usable interest expense"
+                  + (" (not reported separately)" if ie is None else "") + f"; using {DEFAULT_KD:.0%}. Type your own.")
 
 
 @dataclass
@@ -153,13 +200,19 @@ def compute(st: StatementSet, a: ModelAssumptions, beta_hint: float | None = Non
         beta = 1.0
         beta_src = "default 1.0 (no price history)"
     ke = a.rfr + beta * a.erp + a.extra_premium
-    kd = a.cost_of_debt * (1 - a.marginal_tax)
+    kd_sugg, kd_why = cost_of_debt_suggestion(st)
+    if a.kd_yours and a.cost_of_debt is not None:
+        kd_pre, kd_src = a.cost_of_debt, "your input"
+    else:
+        kd_pre, kd_src = (kd_sugg if kd_sugg is not None else DEFAULT_KD), kd_why
+    kd = kd_pre * (1 - a.marginal_tax)
     shares = ltm["shares"]
     mcap = a.price * shares if a.price and shares else None
     wd = ltm["debt"] / (ltm["debt"] + mcap) if mcap else 0.0
     wacc = ke * (1 - wd) + kd * wd
     capital = {"rfr": a.rfr, "erp": a.erp, "beta": beta, "beta_source": beta_src, "extra_premium": a.extra_premium,
-               "cost_of_debt": a.cost_of_debt, "marginal_tax": a.marginal_tax, "ke": ke, "kd_after": kd,
+               "cost_of_debt": kd_pre, "kd_source": kd_src, "kd_suggested": kd_sugg, "kd_why": kd_why,
+               "marginal_tax": a.marginal_tax, "ke": ke, "kd_after": kd,
                "weight_debt": wd, "wacc": wacc, "market_cap": mcap}
 
     # ----- suggestions (as in the template) -----

@@ -138,7 +138,9 @@ def _buffett(wb, fin: Fin, a, res):
             ("Periods averaged for asset intensity", a.intensity_window, "0"),
             ("Maintenance capex method", a.maint_method, None),
             ("Include lease ROU assets in asset base (1 = yes)", 1 if a.include_rou_in_assets else 0, "0"),
-            ("Price per share", res.price if res else a.price, USD)]
+            ("Price per share", res.price if res else a.price, USD),
+            ("Perpetuity owner earnings basis: average / min10 / yours", getattr(a, "oe_basis", "average"), None),
+            ("Your own owner earnings for the value ($mm)", (a.oe_yours or 0) / 1e6 if getattr(a, "oe_yours", None) else None, MM)]
     A = {}
     for i, (lab, v, fmt) in enumerate(rows):
         ws.cell(row=4 + i, column=1, value=lab)
@@ -147,6 +149,7 @@ def _buffett(wb, fin: Fin, a, res):
     rate, gro, mos, hc = A["Discount rate"], A["Growth"], A["Required margin of safety"], A["Downside haircut to earnings"]
     win, iwin, meth, rou, px = (A["Periods averaged for normalized OE"], A["Periods averaged for asset intensity"],
                                 A["Maintenance capex method"], A["Include lease ROU assets in asset base"], A["Price"])
+    basis_c, yours_c = A["Perpetuity owner earnings basis: average / min10 / yours"], A["Your own owner earnings for the value"]
 
     top = 15
     _head(ws, top, ["Per period ($mm)"] + periods)
@@ -207,13 +210,17 @@ def _buffett(wb, fin: Fin, a, res):
         if st.periods[j].kind == "FY":
             prev_fy_col = col
     lc = L(last_c)
+    fy_c = [L(2 + j) for j, per in enumerate(st.periods) if per.kind == "FY"][-10:]
+    fy_rng = f"{fy_c[0]}{R['Owner earnings']}:{fy_c[-1]}{R['Owner earnings']}" if fy_c else f"{lc}{R['Owner earnings']}"
     s = top + len(lines) + 2
     oe_row = R["Owner earnings"]
     int_row = R["Asset intensity"]
     out = [
         ("Average asset intensity (last N periods)",
          f"=AVERAGE(OFFSET({lc}{int_row},0,1-{iwin},1,{iwin}))", PCT),
-        ("Normalized owner earnings ($mm, average of last N)", f"=AVERAGE(OFFSET({lc}{oe_row},0,1-{win},1,{win}))", MM),
+        ("Owner earnings in the perpetuity ($mm)",
+         f"=IF({basis_c}=\"yours\",{yours_c},IF({basis_c}=\"min10\",MIN({fy_rng}),"
+         f"AVERAGE(OFFSET({lc}{oe_row},0,1-{win},1,{win}))))", MM),
         ("Diluted shares (mm)", f"={fin.ref('DilutedShares', periods[-1])}", MM),
         ("Value per share", f"=IF({rate}>{gro},B{s + 2}*(1+{gro})/({rate}-{gro})/B{s + 3},\"\")", USD),
         ("Buy price (after your margin of safety)", f"=IFERROR(B{s + 4}*(1-{mos}),\"\")", USD),
@@ -267,7 +274,7 @@ def _model(wb, fin: Fin, a, res, marginal_tax):
     ltm = next((h for h in res.history if h["kind"] == "LTM"), res.history[-1])
     lab = ltm["label"]
     inputs = [("Risk-free rate", a.rfr, PCT), ("Equity risk premium", a.erp, PCT), ("Levered beta", c["beta"], "0.00"),
-              (ADDL, a.extra_premium, PCT), ("Pre-tax cost of debt", a.cost_of_debt, PCT),
+              (ADDL, a.extra_premium, PCT), ("Pre-tax cost of debt", c["cost_of_debt"], PCT),
               ("Marginal tax rate", a.marginal_tax, PCT), ("Price per share", res.valuation["price"], USD)]
     act = {d.key: d.active for d in res.drivers}
     drv = [("Yr 1 revenue growth", act.get("growth_y1"), PCT), ("Yrs 2-5 revenue growth", act.get("growth_y2_5"), PCT),

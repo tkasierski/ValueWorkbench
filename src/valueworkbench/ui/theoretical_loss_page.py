@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import QDoubleSpinBox, QHBoxLayout, QLabel, QTableWidgetItem
+from PySide6.QtWidgets import QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QTableWidgetItem
 
 from ..analysis import theoretical_loss as T
 from . import grid, theme
@@ -35,7 +35,7 @@ def parse(text, kind):
 
 
 class TheoreticalLossPage(PanelPage):
-    page_key = "theoretical_loss"
+    page_key = "theoretical_loss_v2"   # v2: panels re-arranged so they all resize
     changed = Signal(dict)
 
     def __init__(self):
@@ -51,11 +51,19 @@ class TheoreticalLossPage(PanelPage):
         self._rowkeys: dict = {}
 
         sc, sl = card()
-        self.big = QLabel("")
-        self.big.setWordWrap(True)
-        self.big.setTextFormat(Qt.RichText)
-        self.big.setStyleSheet("background: transparent;")
-        sl.addWidget(self.big)
+        # four headline figures; they re-flow to two rows when the panel is narrow
+        self.big_cells = []
+        for _ in range(4):
+            lab = QLabel("")
+            lab.setTextFormat(Qt.RichText)
+            lab.setWordWrap(True)
+            lab.setStyleSheet("background: transparent;")
+            self.big_cells.append(lab)
+        self.big_grid = QGridLayout()
+        self.big_grid.setHorizontalSpacing(28)
+        self._big_cols = 0
+        sl.addLayout(self.big_grid)
+        self._flow_big(4)
         pr = QHBoxLayout()
         lab = QLabel("Position size $")
         lab.setStyleSheet(f"color: {theme.MUTED}; background: transparent;")
@@ -75,8 +83,9 @@ class TheoreticalLossPage(PanelPage):
         sl.addLayout(pr)
         self.notes = grid.note("", theme.AMBER)
         sl.addWidget(self.notes)
-        sc.setMaximumHeight(230)
-        p_s = self.add_panel("summary", "HOW MUCH COULD I LOSE?", sc, Qt.TopDockWidgetArea)
+        sl.addStretch()
+        # every panel lives in one dock area so all the splitters between them can be dragged
+        p_s = self.add_panel("summary", "HOW MUCH COULD I LOSE?", sc, Qt.LeftDockWidgetArea)
 
         self.tables = {}
         docks = []
@@ -94,13 +103,26 @@ class TheoreticalLossPage(PanelPage):
             lay.addWidget(grid.note(note))
             self.tables[key] = t
             if not docks:
-                docks.append(self.add_panel(key, title, c, Qt.BottomDockWidgetArea))
+                docks.append(self.add_panel(key, title, c, below=p_s))
             elif key == "liq":
                 docks.append(self.add_panel(key, title, c, right_of=docks[0]))
             else:
                 docks.append(self.add_panel(key, title, c, below=docks[0]))
-        self.resizeDocks([docks[0], docks[2]], [430, 250], Qt.Vertical)
+        self.resizeDocks([p_s, docks[0], docks[2]], [210, 380, 250], Qt.Vertical)
         self.finish_layout()
+
+    def _flow_big(self, cols: int):
+        if cols == self._big_cols:
+            return
+        self._big_cols = cols
+        for lab in self.big_cells:
+            self.big_grid.removeWidget(lab)
+        for i, lab in enumerate(self.big_cells):
+            self.big_grid.addWidget(lab, i // cols, i % cols)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._flow_big(4 if self.width() > 900 else 2)
 
     # ----- data -----
     def set_data(self, st, body):
@@ -237,14 +259,15 @@ class TheoreticalLossPage(PanelPage):
             txt = "n/a" if v is None else f"{v:+.1%}"
             usd = "" if v is None or not pos else (f"<div style='color:{col}'>{'-' if v < 0 else ''}"
                                                    f"${abs(v * pos):,.0f} on ${pos:,.0f}</div>")
-            return (f"<td style='padding-right:48px'><div style='color:{theme.MUTED}'>{label}</div>"
-                    f"<div style='color:{col}; font-size:26px; font-weight:700'>{txt}</div>{usd}</td>")
+            return (f"<div style='color:{theme.MUTED}'>{label}</div>"
+                    f"<div style='color:{col}; font-size:26px; font-weight:700'>{txt}</div>{usd}")
         price = a.get("price")
-        self.big.setText("<table><tr>" + big("Tangible book floor", r.get("tbv_loss")) +
-                         big("Haircut liquidation", r.get("liq_loss")) +
-                         big("Market history, 1 year (expected)", r.get("expected_loss_pct")) +
-                         f"<td><div style='color:{theme.MUTED}'>Price</div><div style='font-size:26px'>"
-                         f"{'' if not price else f'${price:,.2f}'}</div></td></tr></table>")
+        cells = [big("Tangible book floor", r.get("tbv_loss")), big("Haircut liquidation", r.get("liq_loss")),
+                 big("Market history, 1 year (expected)", r.get("expected_loss_pct")),
+                 f"<div style='color:{theme.MUTED}'>Price</div><div style='font-size:26px'>"
+                 f"{'' if not price else f'${price:,.2f}'}</div>"]
+        for lab, html in zip(self.big_cells, cells):
+            lab.setText(html)
         if r.get("expected_loss_usd") is not None:
             usd = r["expected_loss_usd"]
             self.pos_note.setText(f"   {r['shares_bought']:,.0f} shares; expected loss {'-' if usd < 0 else ''}${abs(usd):,.0f} "

@@ -55,6 +55,10 @@ class BuffettAssumptions:
     extra_wc: dict[str, float] = field(default_factory=dict)
     growth_capex_override: dict[str, float] = field(default_factory=dict)
     oe_override: dict[str, float] = field(default_factory=dict)   # your own owner-earnings figure
+    # Which owner earnings go into the perpetuity: "average" (last N periods), "min10" (lowest of
+    # the last 10 fiscal years) or "yours" (oe_yours, $)
+    oe_basis: str = "average"
+    oe_yours: float | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -201,8 +205,22 @@ def compute(st: StatementSet, a: BuffettAssumptions) -> BuffettResult:
             oe_hist[n] = {"avg": sum(got) / len(got) if got else None, "cagr": cagr, "n": len(got)}
     window = [r for r in rows[-a.window:] if r.owner_earnings is not None]
     norm = sum(r.owner_earnings for r in window) / len(window) if window else None
-    if len(window) < a.window:
+    if a.oe_basis == "average" and len(window) < a.window:
         notes.append(f"Normalized owner earnings use {len(window)} of {a.window} periods (others missing).")
+    if a.oe_basis == "min10":
+        fy_rows = [x for x, per in zip(rows, st.periods) if per.kind == "FY"][-10:]
+        got = [x for x in fy_rows if x.owner_earnings is not None]
+        if got:
+            low = min(got, key=lambda x: x.owner_earnings)
+            norm, window = low.owner_earnings, [low]
+            notes.append(f"Perpetuity uses the lowest owner earnings of the last {len(fy_rows)} fiscal years "
+                         f"({low.period}).")
+        else:
+            norm, window = None, []
+    elif a.oe_basis == "yours":
+        norm, window = a.oe_yours, []
+        if a.oe_yours is None:
+            notes.append("Type your owner-earnings figure for the perpetuity.")
 
     last = periods[-1] if periods else None
     shares = _v(st, "DilutedShares", last) if last else None

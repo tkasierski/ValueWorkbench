@@ -1,12 +1,13 @@
 """MANAGEMENT tab: capital allocation record, pay and dilution, accounting flags, governance,
-and your four grades. The app computes the record; the grades and verdict are yours."""
+and your grades. The app computes the record; the grades, weights, verdict and red flags are yours.
+The summary score only adds up your grades: nothing on this tab is auto-graded."""
 from __future__ import annotations
 
 import pandas as pd
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QButtonGroup, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..analysis import management as G
@@ -30,15 +31,19 @@ DIL_ROWS = [("Stock comp ($mm)", "sbc", "$"), ("  % of revenue", "sbc_rev", "%")
 class GradeRow(QWidget):
     edited = Signal()
 
-    def __init__(self, key, label):
+    def __init__(self, key, label, hint=""):
         super().__init__()
         self.key = key
         self.setStyleSheet("background: transparent;")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 4, 0, 6)
         t = QLabel(label)
-        t.setStyleSheet(f"color: {theme.AMBER}; font-weight: 700; background: transparent;")
+        t.setWordWrap(True)
+        t.setStyleSheet(f"color: {theme.TEXT}; font-weight: 700; background: transparent;")
+        t.setToolTip(hint)
         lay.addWidget(t)
+        if hint:
+            lay.addWidget(grid.note(hint))
         row = QHBoxLayout()
         self.group = QButtonGroup(self)
         self.group.setExclusive(False)
@@ -46,13 +51,20 @@ class GradeRow(QWidget):
         for g in range(6):
             b = QPushButton(str(g))
             b.setCheckable(True)
-            b.setFixedWidth(38)
-            b.setStyleSheet(f"QPushButton:checked {{ background: {theme.ACCENT_DIM}; border: 1px solid {theme.ACCENT}; "
+            b.setFixedWidth(32)
+            b.setStyleSheet(f"QPushButton {{ padding: 2px 0px; }} QPushButton:checked {{ background: {theme.ACCENT_DIM}; border: 1px solid {theme.ACCENT}; "
                             f"color: {theme.ACCENT}; }}")
             self.group.addButton(b, g)
             self.buttons.append(b)
             row.addWidget(b)
         row.addStretch()
+        self.conf = QComboBox()
+        self.conf.addItems(G.CONF)
+        self.conf.setToolTip("Your confidence in this grade. Low-confidence grades are marked on the score card.")
+        self.conf.currentIndexChanged.connect(self._conf_changed)
+        row.addWidget(QLabel("Conf."))
+        row.addWidget(self.conf)
+        self._quiet = False
         self.group.idClicked.connect(self._clicked)
         lay.addLayout(row)
         self.note = QLineEdit()
@@ -67,14 +79,21 @@ class GradeRow(QWidget):
             b.setChecked(self.group.id(b) == self.grade)
         self.edited.emit()
 
+    def _conf_changed(self, *_):
+        if not self._quiet:
+            self.edited.emit()
+
     def set(self, d):
         self.grade = d.get("grade")
         for b in self.buttons:
             b.setChecked(self.group.id(b) == self.grade)
         self.note.setText(d.get("note", ""))
+        self._quiet = True
+        self.conf.setCurrentText(d.get("conf") if d.get("conf") in G.CONF else "Medium")
+        self._quiet = False
 
     def get(self):
-        return {"grade": self.grade, "note": self.note.text().strip()}
+        return {"grade": self.grade, "note": self.note.text().strip(), "conf": self.conf.currentText()}
 
 
 class ManagementPage(PanelPage):
@@ -120,6 +139,7 @@ class ManagementPage(PanelPage):
         inner = QWidget()
         inner.setStyleSheet("background: transparent;")
         il = QVBoxLayout(inner)
+        self._build_summary(il)
         il.addWidget(grid.note(
             "Before grading candor: read shareholder letters and results commentary (mostly not in the 10-K). "
             "Salesperson or partner? Do they own mistakes and give bad news plainly?", theme.AMBER))
@@ -127,26 +147,45 @@ class ManagementPage(PanelPage):
             "Read the comp group's commentary too: how does each team talk about share, margins, pricing? "
             "Whose story do the numbers back?", theme.AMBER))
         self.grade_rows = {}
-        for k, label in G.GRADES:
-            r = GradeRow(k, label)
-            r.edited.connect(self._edited)
-            self.grade_rows[k] = r
-            il.addWidget(r)
+        for p, plabel, _w in G.PILLARS:
+            h = QLabel(plabel.upper())
+            h.setStyleSheet(f"color: {theme.AMBER}; font-weight: 700; letter-spacing: 1px; background: transparent; "
+                            f"border-bottom: 1px solid {theme.BORDER}; padding-top: 8px;")
+            il.addWidget(h)
+            for k, pk, label, hint in G.CRITERIA:
+                if pk != p:
+                    continue
+                r = GradeRow(k, label, hint)
+                r.edited.connect(self._edited)
+                self.grade_rows[k] = r
+                il.addWidget(r)
+            if p == "integrity":
+                self.red_on = QCheckBox("Integrity red flag (your call)")
+                self.red_on.setStyleSheet(f"color: {theme.RED}; background: transparent;")
+                self.red_on.toggled.connect(self._edited)
+                il.addWidget(self.red_on)
+                self.red_note = QLineEdit()
+                self.red_note.setPlaceholderText("What it is (shown next to the score)")
+                self.red_note.editingFinished.connect(self._edited)
+                il.addWidget(self.red_note)
         self.verdict = QPlainTextEdit()
         self.verdict.setPlaceholderText("Your one-line verdict on management")
         self.verdict.setMaximumHeight(70)
         self.verdict.textChanged.connect(self._text_changed)
         il.addWidget(self.verdict)
-        il.addWidget(grid.note("No 0-100 score on purpose: one integrity red flag can outweigh everything else."))
+        il.addWidget(grid.note("The score above only adds up your grades. Ungraded criteria are left out, not "
+                               "counted as zero. One integrity red flag can outweigh everything else, so it shows "
+                               "as a warning next to the score rather than being averaged away."))
         il.addStretch()
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         sc.setWidget(inner)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         sc.setStyleSheet("QScrollArea { border: none; background: transparent; }")
         gl.addWidget(sc)
-        gc.setMinimumWidth(380)
-        gc.setMaximumWidth(480)
-        p_gr = self.add_panel("grades", "YOUR GRADES (0-5)", gc, right_of=p_cash)
+        gc.setMinimumWidth(400)
+        gc.setMaximumWidth(520)
+        p_gr = self.add_panel("grades", "YOUR SCORE AND GRADES (0-5)", gc, right_of=p_cash)
 
         # pay & dilution
         pc, pl = card()
@@ -205,8 +244,9 @@ class ManagementPage(PanelPage):
         self.tabifyDockWidget(p_pay, p_gov)
         p_pay.raise_()
         self.resizeDocks([p_cash, p_gr], [1000, 520], Qt.Horizontal)
-        self.resizeDocks([p_gr, p_pay], [440, 450], Qt.Vertical)
+        self.resizeDocks([p_gr, p_pay], [560, 330], Qt.Vertical)
         self.finish_layout()
+        self.render_score()
 
     # ----- data -----
     def set_data(self, statements, body, buffett=None, filings=None, model_history=None):
@@ -220,15 +260,25 @@ class ManagementPage(PanelPage):
         self.candor.setPlainText(self.mg["candor_log"])
         for k, e in self.gov.items():
             e.setText(str(self.mg["gov"].get(k, "")))
+        self.red_on.setChecked(bool(self.mg["red_flag"].get("on")))
+        self.red_note.setText(self.mg["red_flag"].get("note", ""))
+        for p, sp in self.weight_spins.items():
+            sp.setValue(int(round(float(self.mg["weights"].get(p, 0) or 0))))
         self._loading = False
         self.render()
+        self.render_score()
 
     def set_market(self, md):
         self.md = md
         self.render_buybacks()
 
     def body(self) -> dict:
-        return dict(self.mg)
+        b = dict(self.mg)
+        s = G.score(self.mg, G.filing_flags(self.filings))
+        b["_result"] = {"score": s["score"], "band": s["band"], "graded": s["graded"], "of": s["of"],
+                        "pillars": {p: v["score"] for p, v in s["pillars"].items()},
+                        "low_conf": len(s["low_conf"]), "red_flags": len(s["warnings"]) > 0}
+        return b
 
     def _collect(self):
         for k, r in self.grade_rows.items():
@@ -236,6 +286,8 @@ class ManagementPage(PanelPage):
         self.mg["verdict"] = self.verdict.toPlainText().strip()
         self.mg["candor_log"] = self.candor.toPlainText().strip()
         self.mg["gov"] = {k: e.text().strip() for k, e in self.gov.items()}
+        self.mg["red_flag"] = {"on": self.red_on.isChecked(), "note": self.red_note.text().strip()}
+        self.mg["weights"] = {p: sp.value() for p, sp in self.weight_spins.items()}
 
     def _edited(self, *_):
         if self._loading:
@@ -249,7 +301,82 @@ class ManagementPage(PanelPage):
 
     def _save(self):
         self._collect()
+        self.render_score()
         self.changed.emit(self.body())
+
+    # ----- summary score -----
+    def _build_summary(self, lay):
+        top = QHBoxLayout()
+        self.sc_big = QLabel("—")
+        self.sc_big.setFont(theme.mono_font(26))
+        self.sc_big.setStyleSheet(f"color: {theme.TEXT}; background: transparent;")
+        top.addWidget(self.sc_big)
+        col = QVBoxLayout()
+        self.sc_band = QLabel("")
+        self.sc_band.setStyleSheet(f"color: {theme.ACCENT}; font-weight: 700; background: transparent;")
+        self.sc_count = grid.note("", theme.MUTED)
+        col.addWidget(self.sc_band)
+        col.addWidget(self.sc_count)
+        top.addLayout(col, 1)
+        lay.addLayout(top)
+        self.sc_warn = QLabel("")
+        self.sc_warn.setWordWrap(True)
+        self.sc_warn.setStyleSheet(f"color: {theme.RED}; background: {theme.AMBER_BG}; border: 1px solid {theme.RED}; "
+                                   f"border-radius: 6px; padding: 6px;")
+        self.sc_warn.hide()
+        lay.addWidget(self.sc_warn)
+        self.sc_table = grid.table()
+        self.sc_table.setSelectionMode(QAbstractItemView.NoSelection)
+        lay.addWidget(self.sc_table)
+        self.weight_spins = {}
+        for p, _l, w in G.PILLARS:
+            sp = QSpinBox()
+            sp.setRange(0, 100)
+            sp.setValue(w)
+            sp.setToolTip("Your weight for this pillar (relative; they needn't add to 100)")
+            sp.valueChanged.connect(self._edited)
+            self.weight_spins[p] = sp
+        self.sc_low = grid.note("", theme.AMBER)
+        lay.addWidget(self.sc_low)
+        self._summary_built = False
+
+    def render_score(self):
+        s = G.score(self.mg, G.filing_flags(self.filings))
+        if s["score"] is None:
+            self.sc_big.setText("—")
+            self.sc_band.setText("Not graded yet")
+        else:
+            self.sc_big.setText(f"{s['score']:.0f}")
+            self.sc_band.setText(s["band"] + ("  (provisional)" if s["graded"] < s["of"] else ""))
+        self.sc_count.setText(f"{s['graded']} of {s['of']} graded. Weighted average of your grades, 0-100; "
+                              "ungraded criteria are left out.")
+        self.sc_warn.setText("\n".join("⚠ " + w for w in s["warnings"]))
+        self.sc_warn.setVisible(bool(s["warnings"]))
+        if s["low_conf"]:
+            labels = dict(G.GRADES)
+            self.sc_low.setText("Low confidence (*): " + ", ".join(labels[k] for k in s["low_conf"]))
+        else:
+            self.sc_low.setText("")
+        cols = ["Pillar", "Weight", "Score", "Graded"]
+        if not self._summary_built:
+            grid.reset(self.sc_table, [""] * len(G.PILLARS), cols)
+            self.sc_table.verticalHeader().hide()
+            for i, (p, _l, _w) in enumerate(G.PILLARS):
+                self.sc_table.setCellWidget(i, 1, self.weight_spins[p])
+            self._summary_built = True
+        low_p = {G.PILLAR_OF[k] for k in s["low_conf"]}
+        for i, (p, _l, _w) in enumerate(G.PILLARS):
+            v = s["pillars"][p]
+            self.sc_table.setItem(i, 0, grid.item(v["label"] + (" *" if p in low_p else ""), right=False,
+                                                  color=theme.AMBER if p in low_p else None))
+            self.sc_table.setItem(i, 2, grid.item("" if v["score"] is None else f"{v['score']:.0f}", self.mono))
+            self.sc_table.setItem(i, 3, grid.item(f"{v['graded']}/{v['of']}", self.mono, color=theme.MUTED))
+        theme.fit_columns(self.sc_table)
+        self.sc_table.setColumnWidth(1, max(self.sc_table.columnWidth(1), 72))
+        self.sc_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        h = self.sc_table.horizontalHeader().height() + sum(self.sc_table.rowHeight(i)
+                                                            for i in range(self.sc_table.rowCount())) + 4
+        self.sc_table.setFixedHeight(h)
 
     # ----- render -----
     def render(self):

@@ -111,6 +111,11 @@ class ModelPage(PanelPage):
         self.use_hint.stateChanged.connect(self._edited)
         self.extra = spin(-5, 20, 0.25, 2)
         self.kd, self.mtax = spin(0, 30, 0.25, 2), spin(0, 50, 1, 1)
+        self.kd_auto = QCheckBox("Use the company's own rate on its debt")
+        self.kd_auto.stateChanged.connect(self._edited)
+        self.kd_why = QLabel("")
+        self.kd_why.setWordWrap(True)
+        self.kd_why.setStyleSheet(f"color: {theme.FAINT}; background: transparent;")
         form.addRow("Share price", self.price)
         form.addRow("Risk-free rate", self.rfr)
         form.addRow("Equity risk premium", self.erp)
@@ -118,6 +123,8 @@ class ModelPage(PanelPage):
         form.addRow("", self.use_hint)
         form.addRow("Add'l premium", self.extra)
         form.addRow("Pre-tax cost of debt", self.kd)
+        form.addRow("", self.kd_auto)
+        form.addRow("", self.kd_why)
         form.addRow("Marginal tax rate", self.mtax)
         cl.addLayout(form)
         self.cc_out = QLabel("")
@@ -227,7 +234,10 @@ class ModelPage(PanelPage):
         self.use_hint.setChecked(a.beta is None)
         self.beta.setEnabled(a.beta is not None)
         self.extra.setValue(a.extra_premium * 100)
-        self.kd.setValue(a.cost_of_debt * 100)
+        if a.kd_yours and a.cost_of_debt is not None:
+            self.kd.setValue(a.cost_of_debt * 100)
+        self.kd_auto.setChecked(not a.kd_yours)
+        self.kd.setEnabled(a.kd_yours)
         self.mtax.setValue(a.marginal_tax * 100)
         self._loading = False
 
@@ -240,7 +250,10 @@ class ModelPage(PanelPage):
         a.beta = None if self.use_hint.isChecked() else self.beta.value()
         self.beta.setEnabled(not self.use_hint.isChecked())
         a.extra_premium = self.extra.value() / 100
-        a.cost_of_debt, a.marginal_tax = self.kd.value() / 100, self.mtax.value() / 100
+        a.kd_yours = not self.kd_auto.isChecked()
+        self.kd.setEnabled(a.kd_yours)
+        a.cost_of_debt = self.kd.value() / 100 if a.kd_yours else None
+        a.marginal_tax = self.mtax.value() / 100
         self.recompute(save=True)
 
     def _driver_edited(self, item: QTableWidgetItem):
@@ -306,6 +319,12 @@ class ModelPage(PanelPage):
             self._loading = True
             self.beta.setValue(c["beta"])
             self._loading = False
+        if not a.kd_yours:     # show the rate in use (untick the box to type your own)
+            self._loading, was = True, self._loading
+            self.kd.setValue(c["cost_of_debt"] * 100)
+            self._loading = was
+        self.kd_why.setText(c.get("kd_why", "") if not a.kd_yours else
+                            f"Your input. Company's own rate: {c['kd_suggested']:.2%}." if c.get("kd_suggested") else "Your input.")
         self.cc_out.setText(f"Beta used        {c['beta']:.2f}  ({c['beta_source']})\n"
                             f"Cost of equity   {c['ke'] * 100:.2f}%\n"
                             f"After-tax debt   {c['kd_after'] * 100:.2f}%\n"
