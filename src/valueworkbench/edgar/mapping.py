@@ -127,4 +127,21 @@ def pick(mapped: pd.DataFrame, key: str) -> pd.DataFrame:
     if m.empty:
         return m
     m = m.sort_values(["filed", "map_rank"], ascending=[False, True])
-    return m.groupby(["end", "ptype"], sort=False).head(1)
+    if key not in SUM_KEYS:
+        return m.groupby(["end", "ptype"], sort=False).head(1)
+    # "Other" buckets collect several filed lines: add up the distinct lines of the latest filing
+    out = []
+    for _k, g in m.groupby(["end", "ptype"], sort=False):
+        g = g[g["accn"] == g.iloc[0]["accn"]].drop_duplicates("concept")
+        row = g.iloc[0].copy()
+        if len(g) > 1:
+            row["value"] = float(g["value"].astype(float).sum())
+            row["label"] = " + ".join(str(x) for x in g["label"])
+        out.append(row)
+    return pd.DataFrame(out)
+
+
+# Lines that are buckets: every filed row mapped to them is added up (not just the best one).
+SUM_KEYS = {"OtherNoncash", "OtherOperatingExpense", "OtherNonOperating", "OtherNoncurrentAssets",
+            "OtherNoncurrentLiabilities", "OtherCurrentLiabilities", "OtherCurrentAssets", "OtherInvesting",
+            "OtherFinancing", "ImpairmentsCF", "GainOnSales", "AccruedLiabilities"}

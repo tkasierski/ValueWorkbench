@@ -19,7 +19,8 @@ from .panels import PanelPage
 from .versions import VersionsPanel
 
 EDITABLE = {"Nonrecurring gains (losses)": "nonrecurring", "Additional WC requirements": "extra_wc",
-            "Growth capex": "growth_capex_override"}
+            "Growth capex": "growth_capex_override", "Owner earnings: your figure": "oe_override"}
+WC_ROW = "+ Working-capital cash effect"
 
 
 def mm(v):
@@ -106,7 +107,7 @@ class BuffettPage(PanelPage):
         self.price_src = QLabel("")
         self.price_src.setStyleSheet(f"color: {theme.FAINT}; background: transparent;")
         self.price_src.setWordWrap(True)
-        fetch = QPushButton("Fetch latest price")
+        fetch = QPushButton("Fetch price")
         fetch.clicked.connect(self.fetch_price.emit)
         self.rate = spin(0, 30, 0.25, 2, " %")
         self.growth = spin(-10, 20, 0.25, 2, " %")
@@ -158,6 +159,10 @@ class BuffettPage(PanelPage):
         self.grid.setShowGrid(False)
         self.grid.setAlternatingRowColors(True)
         self.grid.itemChanged.connect(self._cell_edited)
+        self._wc_open = False
+        self.grid.verticalHeader().setSectionsClickable(True)
+        self.grid.verticalHeader().sectionClicked.connect(self._header_clicked)
+        self.grid.cellClicked.connect(lambda r, _c: self._header_clicked(r))
         self.grid.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         # keep the latest periods (LTM) in view whenever the grid is resized
         self.grid.horizontalScrollBar().rangeChanged.connect(
@@ -183,6 +188,11 @@ class BuffettPage(PanelPage):
         self.s_oe.setStyleSheet(f"color: {theme.MUTED}; background: transparent;")
         self.s_oe.setWordWrap(True)
         vl.addWidget(self.s_oe)
+        self.oe_hist = QTableWidget(4, 3)
+        self.oe_hist.setHorizontalHeaderLabels(["Owner earnings", "Avg $mm", "CAGR"])
+        self._table_style(self.oe_hist)
+        self.oe_hist.verticalHeader().setVisible(False)
+        vl.addWidget(self.oe_hist)
         vl.addStretch()
         p_val = self.add_panel("valuation", "VALUATION  ·  IN-PLACE, NORMALIZED", val, right_of=p_mid)
 
@@ -267,7 +277,7 @@ class BuffettPage(PanelPage):
     def _cell_edited(self, item: QTableWidgetItem):
         if self._loading:
             return
-        label = self.grid.verticalHeaderItem(item.row()).text().strip()
+        label = self.grid.verticalHeaderItem(item.row()).text().strip().lstrip("▸▾ ")
         field = EDITABLE.get(label)
         if not field:
             return
@@ -283,6 +293,28 @@ class BuffettPage(PanelPage):
                 pass
         self.recompute()
         self.changed.emit(self.body())
+
+    def _header_clicked(self, row: int):
+        it = self.grid.verticalHeaderItem(row)
+        if it and WC_ROW in it.text():
+            self._wc_open = not self._wc_open
+            if self.result is not None:
+                self._render_grid(self.result)
+
+    def _wc_rows(self):
+        """The working-capital change lines behind the total, with the sign they carry into it."""
+        from ..edgar.taxonomy import by_key
+        items = by_key()
+        out = []
+        short = {"ChgReceivables": "receivables", "ChgInventory": "inventory", "ChgPayables": "payables",
+                 "ChgOtherAssets": "other op. assets", "ChgAccrued": "accrued liabilities",
+                 "ChgDeferredRevenue": "deferred revenue"}
+        for sign, key in items["WCCashEffect"].formula:
+            lab = short.get(key) or (items[key].label if key in items else key)
+            out.append((f"      {lab}",
+                        lambda x, k=key, sg=sign: mm(None if self.st.value(k, x.period) is None
+                                                     else sg * self.st.value(k, x.period)), "muted"))
+        return out
 
     def body(self) -> dict:
         d = self.a.to_dict()
@@ -309,7 +341,8 @@ class BuffettPage(PanelPage):
             ("  growth", lambda x: pct(x.sales_growth), None),
             ("Net income", lambda x: mm(x.net_income), None),
             ("Nonrecurring gains (losses)", lambda x: mm(x.nonrecurring) if x.nonrecurring else "", "edit"),
-            ("+ Working-capital cash effect", lambda x: mm(x.wc_cash_effect), None),
+            ((("▾ " if self._wc_open else "▸ ") + WC_ROW), lambda x: mm(x.wc_cash_effect), None),
+            *(self._wc_rows() if self._wc_open else []),
             ("+ D&A", lambda x: mm(x.da), None),
             ("Additional WC requirements", lambda x: mm(x.extra_wc) if x.extra_wc else "", "edit"),
             ("= Buffett's operating cash flow", lambda x: mm(x.buffett_ocf), "bold"),
@@ -322,7 +355,9 @@ class BuffettPage(PanelPage):
             ("Maintenance capex (selected)", lambda x: mm(x.maint_capex), None),
             ("  ref: D&A as maintenance", lambda x: mm(x.maint_alt["da"]), "muted"),
             ("  ref: reported PP&E capex", lambda x: mm(x.maint_alt["reported_ppe"]), "muted"),
+            ("Owner earnings: your figure", lambda x: mm(x.owner_earnings) if x.period in self.a.oe_override else "", "edit"),
             ("= Owner earnings", lambda x: mm(x.owner_earnings), "accent"),
+            ("  owner earnings growth", lambda x: pct(x.oe_growth), None),
         ]
         self.grid.clear()
         self.grid.setRowCount(len(rows))
@@ -342,7 +377,8 @@ class BuffettPage(PanelPage):
                     mine = (name == "Growth capex" and yr.period in self.a.growth_capex_override) or \
                            (name != "Growth capex" and it.text())
                     it.setForeground(QBrush(QColor(theme.BLUE if mine else theme.MUTED)))
-                    it.setToolTip("Editable: type $mm, clear to reset")
+                    it.setToolTip("Owner earnings: type your own figure ($mm) to replace the computed one; clear to reset"
+                                  if name.startswith("Owner earnings") else "Editable: type $mm, clear to reset")
                 else:
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                 if style == "muted":
@@ -386,6 +422,15 @@ class BuffettPage(PanelPage):
         self.s_oe.setText(f"Normalized owner earnings {mm(r.normalized_oe)}mm (avg of {w}) · "
                           f"{(r.shares or 0) / 1e6:,.1f}mm diluted shares · avg asset intensity {pct(r.avg_intensity)}. "
                           f"PVGO above 70% of price is your automatic no-go.")
+        for i, n in enumerate((3, 5, 7, 10)):
+            h = r.oe_history.get(n) or {}
+            for c, text in enumerate([f"Last {n}" + (f" ({h['n']} with data)" if h and h["n"] < n else ""),
+                                      mm(h.get("avg")), pct(h.get("cagr"))]):
+                it = QTableWidgetItem(text)
+                if c:
+                    it.setFont(self.mono)
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.oe_hist.setItem(i, c, it)
         for i, (name, v, loss, desc) in enumerate(r.downside):
             for c, text in enumerate([name, usd(v), pct(loss)]):
                 it = QTableWidgetItem(text)

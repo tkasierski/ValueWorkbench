@@ -20,26 +20,39 @@ def _mm(v):
 
 
 class Fetcher(QObject):
-    """Downloads Form 4s, 13D/Gs and Yahoo's institution list off the UI thread (file cache only)."""
-    progress = Signal(int, int)
-    done = Signal(object)        # institutions dict or None
+    """Downloads Form 4s, 13D/Gs and Yahoo's institution list off the UI thread (file cache only).
 
-    def __init__(self, client, filings, ticker):
+    Results arrive progressively: institutions (one Yahoo call) first, then 5%+ holders, then insider
+    transactions in batches while the remaining Form 4s download concurrently."""
+    progress = Signal(int, int)
+    institutions = Signal(str, object)   # cik, Yahoo dict
+    holders = Signal(str, object)        # cik, big_holders list
+    partial = Signal(str, object)        # cik, insider transactions so far
+    done = Signal(str, object)           # cik, institutions dict or None
+
+    def __init__(self, client, filings, ticker, cik=""):
         super().__init__()
-        self.client, self.filings, self.ticker = client, filings, ticker
+        self.client, self.filings, self.ticker, self.cik = client, filings, ticker, str(cik or "")
 
     def run(self):
         inst = None
         try:
-            self.client.insider_txns(self.filings, progress=lambda i, n: self.progress.emit(i, n), cache_only=False)
-            self.client.big_holders(self.filings, cache_only=False)
-        except Exception:  # noqa: BLE001 - shown as "couldn't be read" by the cached pass
-            pass
-        try:
             inst = O.institutions(self.ticker) if self.ticker else None
         except Exception:  # noqa: BLE001
             inst = None
-        self.done.emit(inst)
+        if inst is not None:
+            self.institutions.emit(self.cik, inst)
+        try:
+            self.holders.emit(self.cik, self.client.big_holders(self.filings, cache_only=False))
+        except Exception:  # noqa: BLE001 - shown as "couldn't be read" by the cached pass
+            pass
+        try:
+            self.client.insider_txns(self.filings, progress=lambda i, n: self.progress.emit(i, n),
+                                     cache_only=False,
+                                     partial=lambda tx: self.partial.emit(self.cik, tx))
+        except Exception:  # noqa: BLE001
+            pass
+        self.done.emit(self.cik, inst)
 
 
 class OwnershipPage(PanelPage):
@@ -63,7 +76,7 @@ class OwnershipPage(PanelPage):
         bar = QHBoxLayout()
         b = QPushButton("Check for new filings")
         b.setToolTip("Loads automatically when you open this tab. Each Form 4 is downloaded once from SEC "
-                     "(about 0.4 s each); later loads use the saved copies.")
+                     "(several at a time, within SEC's rate limit); later loads use the saved copies.")
         b.clicked.connect(lambda: self.fetch(force=True))
         bar.addWidget(b)
         bar.addStretch()
@@ -169,11 +182,15 @@ class OwnershipPage(PanelPage):
         cik = self.cik
         self.status.setText("Loading insider filings and holders from SEC…")
         self._fthread = QThread(self)
-        self._fetcher = Fetcher(self.client, list(self.filings), self.ticker)
+        self._fetcher = Fetcher(self.client, list(self.filings), self.ticker, cik)
         self._fetcher.moveToThread(self._fthread)
         self._fthread.started.connect(self._fetcher.run)
-        self._fetcher.progress.connect(lambda i, n: self.status.setText(f"Downloading Form 4s: {i + 1} of {n}…"))
-        self._fetcher.done.connect(lambda inst: self._fetched(cik, inst))
+        # queued explicitly: these touch widgets, and the fetcher emits from its worker thread
+        self._fetcher.progress.connect(self._progress, Qt.QueuedConnection)
+        self._fetcher.institutions.connect(self._partial_institutions, Qt.QueuedConnection)
+        self._fetcher.holders.connect(self._partial_holders, Qt.QueuedConnection)
+        self._fetcher.partial.connect(self._partial_txns, Qt.QueuedConnection)
+        self._fetcher.done.connect(self._fetched, Qt.QueuedConnection)
         self._fetcher.done.connect(self._fthread.quit)
         self._fthread.finished.connect(self._thread_done)
         self._fthread.start()
@@ -183,12 +200,31 @@ class OwnershipPage(PanelPage):
         if self.cik != self._fetched_for:      # company changed while loading
             self.fetch()
 
+    def _progress(self, i, n):
+        self.status.setText(f"Downloading Form 4s: {i + 1} of {n}…")
+
+    def _partial_institutions(self, cik, inst):
+        if cik == str(self.cik):
+            self._show_institutions(inst)
+
+    def _partial_holders(self, cik, holders):
+        if cik == str(self.cik):
+            self.holders = holders
+            self.render_holders()
+
+    def _partial_txns(self, cik, tx):
+        """Show what has arrived so far while the remaining Form 4s download."""
+        if cik != str(self.cik):
+            return
+        self.summary = O.summarise(tx)
+        status = self.status.text()
+        self.render()
+        self.status.setText(status)
+
     def _fetched(self, cik, inst):
-        if cik != self.cik:
+        if cik != str(self.cik):
             return
         self.load(cache_only=True)
-        if inst is not None:
-            self._show_institutions(inst)
         if self.watch_ciks:
             self.load_watched()
 

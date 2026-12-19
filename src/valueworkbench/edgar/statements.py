@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import dataclasses
+
 import pandas as pd
 
 from .taxonomy import DURATION, INSTANT, LineItem, STATEMENTS, all_items, by_key
@@ -140,6 +142,64 @@ def annual_values(facts: pd.DataFrame, item: LineItem) -> dict[pd.Timestamp, tup
     return out
 
 
+def _restate_for_splits(facts: pd.DataFrame, item: LineItem, merged: dict) -> None:
+    """Later 10-Ks restate share counts and per-share figures for a split, but years that were never
+    refiled keep the old basis (AAPL FY2017 diluted shares 5.25bn next to 20bn in FY2018). Put every
+    year on today's basis, using the split seen in the restatements."""
+    events = []
+    for tag in item.tags:
+        t = _tag_rows(facts, tag, item.unit)
+        t = t[_is_form(t["form"], "10-K")]
+        t = t[t["days"].isna()] if item.kind == INSTANT else t[t["days"].between(ANNUAL_MIN_DAYS, ANNUAL_MAX_DAYS)]
+        if not t.empty:
+            events += [e for e in _split_events(t) if e not in events]
+    if not events:
+        return
+    for end, (val, src) in list(merged.items()):
+        try:
+            filed = pd.Timestamp(str(src.filed)[:10])
+        except Exception:
+            continue
+        m = 1.0
+        for when, r in events:
+            if filed < when and end < when:
+                m *= r
+        if m != 1.0:
+            note = f"{m:g}:1 split" if m > 1 else f"1:{1 / m:g} reverse split"
+            src = dataclasses.replace(src, label=f"{src.label or src.tag} (put on today's basis for a {note})")
+            merged[end] = (val * m if item.unit == "shares" else val / m, src)
+
+
+SPLIT_RATIOS = (2, 3, 4, 5, 7, 8, 10, 15, 20, 1.5, 1.25, 4 / 3, 5 / 3, 2.5)
+
+
+def _split_events(t: pd.DataFrame) -> list[tuple[pd.Timestamp, float]]:
+    """Stock splits seen as restatements: a refiling that moves the same periods' figures by a split
+    ratio. Only counted when at least two different years move by the same ratio in the same filing
+    (one year moving is usually an ordinary restatement). Returns [(filed date, share-count multiplier)]."""
+    per_share = str(t["unit"].iloc[0]) == "USD/shares"
+    seen: dict[tuple[str, float], set] = {}
+    when: dict[tuple[str, float], pd.Timestamp] = {}
+    for end, g in t.sort_values("filed").groupby("end"):
+        vals = [(f, a, v) for f, a, v in g[["filed", "accn", "val"]].values.tolist() if v]
+        for (_f0, _a0, v0), (f1, a1, v1) in zip(vals, vals[1:]):
+            m = v0 / v1 if per_share else v1 / v0      # shares multiplier
+            if m <= 0:
+                continue
+            big = m if m >= 1 else 1 / m
+            hit = next((r for r in SPLIT_RATIOS if abs(big - r) < 0.01 * r), None)
+            if hit is None:
+                continue
+            k = (str(a1), round(hit if m >= 1 else 1 / hit, 6))
+            seen.setdefault(k, set()).add(end)
+            when[k] = f1
+    events: list[tuple[pd.Timestamp, float]] = []
+    for k, ends in seen.items():
+        if len(ends) >= 2 and not any(abs((w - when[k]).days) < 200 and abs(x - k[1]) < 1e-6 for w, x in events):
+            events.append((when[k], k[1]))
+    return events
+
+
 def latest_quarter_end(facts: pd.DataFrame, items: list[LineItem]) -> pd.Timestamp | None:
     tags = {t for i in items for t in i.tags}
     q = facts[(facts["taxonomy"] == "us-gaap") & facts["tag"].isin(tags) & _is_form(facts["form"], "10-Q")]
@@ -223,10 +283,12 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
     for i in items:
         merged = dict(annual_values(facts, i)) if facts is not None and not facts.empty else {}
         for end, (val, src) in _filed_annual(filed, i).items():
-            if end in merged and src.via != "your mapping" and _differs(merged[end][0], val):
+            if end in merged and src.via != "your mapping" and i.key not in _sum_keys() and _differs(merged[end][0], val):
                 conflicts[(i.key, end)] = (f"Face statement shows {val:,.0f}; SEC companyfacts tag "
                                            f"{merged[end][1].tag} shows {merged[end][0]:,.0f}.")
             merged[end] = (val, src)
+        if i.unit in ("shares", "USD/shares") and facts is not None and not facts.empty:
+            _restate_for_splits(facts, i, merged)
         annual[i.key] = merged
 
     fy_ends: set[pd.Timestamp] = set()
@@ -356,7 +418,47 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
                         cell.warnings.append("Treated as zero (not filed): " + ", ".join(missing))
                     cells[(d.key, p.label)] = cell
 
+    _fill_totals(lookback + periods, cells)
+    for p in lookback + periods:
+        # A combined "change in operating capital" line already includes the detail lines (KO files
+        # the combined line on the face, the detail in notes): use it alone, never both.
+        oc = cells.get(("ChgOperatingCapital", p.label))
+        if oc is not None and oc.value is not None and ("WCCashEffect", p.label) in cells:
+            cells[("WCCashEffect", p.label)] = Cell(-oc.value, [], derived_from=["ChgOperatingCapital"])
+    _flag_stopped(items, periods, cells)
     return StatementSet(cik, name, periods, cells, ltm_parts, ltm_end, last_fy_end, lookback)
+
+
+def _fill_totals(periods, cells) -> None:
+    """Most companies don't file a non-current subtotal; work it out so the tree adds up."""
+    for key, total, part, _how in (("NoncurrentAssets", "Assets", "CurrentAssets", "total assets - current assets"),
+                                  ("NoncurrentLiabilities", "Liabilities", "CurrentLiabilities",
+                                   "total liabilities - current liabilities")):
+        for p in periods:
+            c = cells.get((key, p.label))
+            t, q = cells.get((total, p.label)), cells.get((part, p.label))
+            if c is None or c.value is not None or t is None or q is None or t.value is None or q.value is None:
+                continue
+            cells[(key, p.label)] = Cell(t.value - q.value, [], derived_from=[total, part],
+                                         warnings=[])  # derived_from shows how
+
+
+def _flag_stopped(items, periods, cells) -> None:
+    """A line reported for years that then goes blank was usually folded into another line by the
+    company (AAPL stopped breaking out interest expense after FY2023). Say so on the blank cells."""
+    fys = [p.label for p in periods if p.kind == "FY"]
+    for i in items:
+        vals = [cells.get((i.key, f)) for f in fys]
+        have = [k for k, c in enumerate(vals) if c is not None and c.value is not None]
+        if len(have) < 2 or have[-1] == len(fys) - 1:
+            continue
+        last = fys[have[-1]]
+        msg = (f"Not reported separately after {last}: the company stopped filing this line "
+               "(usually folded into a broader line). Map it from the filing if it's in a note.")
+        for f in fys[have[-1] + 1:] + [p.label for p in periods if p.kind == "LTM"]:
+            c = cells.get((i.key, f))
+            if c is not None and c.value is None and msg not in c.warnings:
+                c.warnings.append(msg)
 
 
 # Line keys the Excel template's EDGAR tab reads from EDGAR_Raw.
@@ -382,3 +484,8 @@ def to_edgar_raw(facts: pd.DataFrame, statements: StatementSet, keys: list[str] 
             end = pd.Timestamp(cell.sources[0].end)
             rows.append((key, role, end.year, end, cell.value))
     return pd.DataFrame(rows, columns=["LineItem", "Period", "FY", "end", "Value"])
+
+
+def _sum_keys() -> set:
+    from .mapping import SUM_KEYS
+    return SUM_KEYS

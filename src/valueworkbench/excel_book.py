@@ -154,7 +154,7 @@ def _buffett(wb, fin: Fin, a, res):
              "Cash effect of working-capital changes", "D&A", "Additional WC requirement (yours)",
              "Buffett's operating cash flow", "PP&E capex", "Cash acquisitions", "Total capex",
              "Asset base (net PP&E + ROU)", "Asset intensity", "Growth capex", "Growth capex override (yours)",
-             "Maintenance capex", "Owner earnings"]
+             "Maintenance capex", "Owner earnings override (yours)", "Owner earnings", "Owner earnings growth"]
     R = {name: top + 1 + i for i, name in enumerate(lines)}
     for name, r in R.items():
         ws.cell(row=r, column=1, value=name).font = BOLD if name == "Owner earnings" else Font()
@@ -195,8 +195,15 @@ def _buffett(wb, fin: Fin, a, res):
            f"=IF({meth}=\"da\",{col}{R['D&A']},IF({meth}=\"reported_ppe\",{col}{R['PP&E capex']},"
            f"IFERROR(MAX({col}{R['Total capex']}-MAX({col}{R['Growth capex']},0),0),\"\")))", MM)
         ocf_r = R["Buffett's operating cash flow"]
-        _f(cell("Owner earnings"), f"=IFERROR({col}{ocf_r}-{col}{R['Maintenance capex']},\"\")",
+        oov = a.oe_override.get(p) if hasattr(a, "oe_override") else None
+        _input(cell("Owner earnings override (yours)"), oov / 1e6 if oov is not None else None, MM)
+        ovr = f"{col}{R['Owner earnings override (yours)']}"
+        _f(cell("Owner earnings"), f"=IF({ovr}<>\"\",{ovr},IFERROR({col}{ocf_r}-{col}{R['Maintenance capex']},\"\"))",
            MM).font = BOLD
+        if prev_fy_col is not None:
+            oe_r = R["Owner earnings"]
+            _f(cell("Owner earnings growth"),
+               f"=IFERROR(IF({prev_fy_col}{oe_r}>0,{col}{oe_r}/{prev_fy_col}{oe_r}-1,\"\"),\"\")", PCT)
         if st.periods[j].kind == "FY":
             prev_fy_col = col
     lc = L(last_c)
@@ -226,8 +233,20 @@ def _buffett(wb, fin: Fin, a, res):
         _f(ws.cell(row=s + 1 + i, column=2), formula, fmt)
     # growth capex formula points at the average-intensity cell
     assert top + len(lines) + 3 == s + 1
+    fy_cols = [L(2 + j) for j, per in enumerate(st.periods) if per.kind == "FY"]
+    rr = s + 1 + len(out) + 1
+    ws.cell(row=rr, column=1, value="OWNER EARNINGS OVER TIME (fiscal years)").font = BOLD
+    _head(ws, rr + 1, ["", "Average $mm", "CAGR"])
+    for k, n in enumerate((3, 5, 7, 10)):
+        if len(fy_cols) < n:
+            continue
+        a0, a1 = f"{fy_cols[-n]}{oe_row}", f"{fy_cols[-1]}{oe_row}"
+        row_ = rr + 2 + k
+        ws.cell(row=row_, column=1, value=f"Last {n} fiscal years")
+        _f(ws.cell(row=row_, column=2), f"=IFERROR(AVERAGE({a0}:{a1}),\"\")", MM)
+        _f(ws.cell(row=row_, column=3), f"=IFERROR(IF(AND({a0}>0,{a1}>0),({a1}/{a0})^(1/{n - 1})-1,\"\"),\"\")", PCT)
     if res and res.value_per_share:
-        ws.cell(row=s + 1 + len(out) + 1, column=1,
+        ws.cell(row=rr + 7, column=1,
                 value=f"App showed value per share ${res.value_per_share:,.2f} at export.").font = NOTE
     ws.column_dimensions["A"].width = 48
     for j in range(len(periods) + 1):

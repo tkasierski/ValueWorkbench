@@ -13,8 +13,12 @@ tax withholding and gifts are listed but never counted as conviction.
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
+import time
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 
 from .config import data_dir
@@ -203,7 +207,57 @@ def summarise(txns: list[dict], today: date | None = None) -> dict:
 
 
 # ---------- fetching ----------
+class _RateLimiter:
+    """At most `rate` request starts per second, shared by every thread (SEC fair access: 10/s in total)."""
+
+    def __init__(self, rate: float):
+        self.interval = 1.0 / rate
+        self._lock = threading.Lock()
+        self._next = 0.0
+
+    def wait(self):
+        with self._lock:
+            now = time.monotonic()
+            slot = max(now, self._next)
+            self._next = slot + self.interval
+        if slot > now:
+            time.sleep(slot - now)
+
+
+SEC_RATE = 8.0          # requests / second across all OwnershipClient threads (SEC allows 10)
+WORKERS = 8             # concurrent Form 4 downloads
+_LIMITER = _RateLimiter(SEC_RATE)
+
+
 class OwnershipClient(SecDocs):
+    workers = WORKERS
+
+    def __init__(self, user_agent: str, session=None):
+        super().__init__(user_agent, session)
+        self._own_session = session is None
+        self._local = threading.local()
+
+    def _session(self):
+        if not self._own_session or threading.current_thread() is threading.main_thread():
+            return self.session
+        s = getattr(self._local, "session", None)
+        if s is None:                     # requests.Session isn't thread-safe: one per worker thread
+            import requests
+            s = self._local.session = requests.Session()
+        return s
+
+    def _get(self, url: str) -> bytes:
+        for attempt in range(3):
+            _LIMITER.wait()
+            r = self._session().get(url, headers={"User-Agent": self.ua, "Accept-Encoding": "gzip, deflate"},
+                                    timeout=30)
+            if r.status_code in (429, 503) and attempt < 2:
+                time.sleep(1.0 + attempt)
+                continue
+            r.raise_for_status()
+            return r.content
+        raise RuntimeError("unreachable")
+
     @staticmethod
     def _path(key: str):
         return data_dir() / "cache" / "edgar" / "own" / f"{key}.xml"
@@ -214,12 +268,18 @@ class OwnershipClient(SecDocs):
             return path.read_text(encoding="utf-8", errors="ignore")
         txt = self._get(url).decode("utf-8", errors="ignore")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(txt, encoding="utf-8")
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(txt, encoding="utf-8")        # write then rename: a half-written file is never "cached"
+        os.replace(tmp, path)
         return txt
 
     def insider_txns(self, filings: list[dict], years: int = 2, progress=None,
-                     cache_only: bool = False) -> tuple[list[dict], list[str], int]:
-        """(transactions, errors, filings not yet downloaded). cache_only skips the network."""
+                     cache_only: bool = False, partial=None) -> tuple[list[dict], list[str], int]:
+        """(transactions, errors, filings not yet downloaded). cache_only skips the network.
+
+        Saved filings are read from disk; missing ones are downloaded concurrently (shared SEC rate limit).
+        progress(i, n) reports filings done; partial(transactions so far) is called every batch of downloads
+        so a caller can show results while the rest arrive."""
         since = (date.today() - timedelta(days=365 * years)).isoformat()
         todo = [f for f in filings or [] if f["form"] in FORM4 and f["filed"] >= since]
         missing = [f for f in todo if not self._path(f"f4-{f['accn']}").exists()]
@@ -228,15 +288,46 @@ class OwnershipClient(SecDocs):
             missing_n = len(missing)
         else:
             missing_n = 0
-        out, errors = [], []
-        for i, f in enumerate(todo):
-            if progress:
-                progress(i, len(todo))
+        results: dict[int, list[dict]] = {}
+        errors: dict[int, str] = {}
+        n = len(todo)
+        lock = threading.Lock()
+
+        def one(i, f):
             try:
-                out += parse_form4(self._cached(f"f4-{f['accn']}", raw_url(f)), f)
+                rows = parse_form4(self._cached(f"f4-{f['accn']}", raw_url(f)), f)
+                with lock:
+                    results[i] = rows
             except Exception as e:  # noqa: BLE001
-                errors.append(f"{f['accn']}: {type(e).__name__}")
-        return out, errors, missing_n
+                with lock:
+                    errors[i] = f"{f['accn']}: {type(e).__name__}"
+
+        def collect():                  # in filing-index order, whatever order downloads finished in
+            with lock:
+                return [t for i in sorted(results) for t in results[i]]
+
+        net = {id(f) for f in missing} if not cache_only else set()
+        local = [(i, f) for i, f in enumerate(todo) if id(f) not in net]
+        remote = [(i, f) for i, f in enumerate(todo) if id(f) in net]
+        done = 0
+        for i, f in local:
+            if progress:
+                progress(done, n)
+            one(i, f)
+            done += 1
+        if remote:
+            if partial and results:
+                partial(collect())
+            batch = max(10, len(remote) // 10)
+            with ThreadPoolExecutor(max_workers=max(1, min(self.workers, len(remote)))) as ex:
+                futs = [ex.submit(one, i, f) for i, f in remote]
+                for k, _fut in enumerate(as_completed(futs), 1):
+                    if progress:
+                        progress(done, n)
+                    done += 1
+                    if partial and k % batch == 0 and k < len(remote):
+                        partial(collect())
+        return collect(), [e for _i, e in sorted(errors.items())], missing_n
 
     def big_holders(self, filings: list[dict], years: int = 3, cache_only: bool = False) -> list[dict]:
         """Latest 13D/G per filer (XML ones parsed; older HTML ones listed with a link)."""

@@ -54,6 +54,7 @@ class BuffettAssumptions:
     nonrecurring: dict[str, float] = field(default_factory=dict)
     extra_wc: dict[str, float] = field(default_factory=dict)
     growth_capex_override: dict[str, float] = field(default_factory=dict)
+    oe_override: dict[str, float] = field(default_factory=dict)   # your own owner-earnings figure
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -85,6 +86,8 @@ class YearRow:
     maint_alt: dict[str, float | None]
     owner_earnings: float | None
     flags: list[str] = field(default_factory=list)
+    oe_growth: float | None = None          # vs the prior fiscal year (LTM: vs last FY)
+    oe_computed: float | None = None        # before your override
 
 
 @dataclass
@@ -106,6 +109,7 @@ class BuffettResult:
     downside: list[tuple[str, float | None, float | None, str]]
     sensitivity: dict  # {"rates": [...], "growths": [...], "values": [[...]]}
     notes: list[str]
+    oe_history: dict = field(default_factory=dict)   # {3/5/7/10: {"avg", "cagr", "n"}} over fiscal years
 
 
 def _v(st: StatementSet, key: str, period: str):
@@ -136,6 +140,7 @@ def compute(st: StatementSet, a: BuffettAssumptions) -> BuffettResult:
 
     prior = st.prior_fy(periods[0]) if periods else None
     prev_sales = _v(st, "Revenue", prior) if prior else None
+    last_fy = None
     for i, p in enumerate(periods):
         sales = _v(st, "Revenue", p)
         # LTM change in sales is measured against the last fiscal year
@@ -173,11 +178,27 @@ def compute(st: StatementSet, a: BuffettAssumptions) -> BuffettResult:
                          f"({total / 1e6:,.1f}mm); maintenance floored at 0. Growth may be acquired or leased.")
         maint = alt.get(a.maint_method)
         oe = None if bocf is None or maint is None else bocf - maint
+        computed = oe
+        if p in a.oe_override:
+            oe = a.oe_override[p]
+            flags.append("Owner earnings are your figure.")
+        prev_oe = next((x.owner_earnings for x in reversed(rows) if x.period == last_fy), None) if rows else None
+        oe_g = (oe / prev_oe - 1) if (oe is not None and prev_oe and prev_oe > 0) else None
         rows.append(YearRow(p, sales, growth, ni, nonrec, wc, da, extra, bocf, capex, acq, total, base, inten,
-                            gcap, maint, alt, oe, flags))
+                            gcap, maint, alt, oe, flags, oe_g, computed))
         if st.periods[i].kind == "FY":
             prev_sales = sales
+            last_fy = p
 
+    fy_oe = [x.owner_earnings for x, per in zip(rows, st.periods) if per.kind == "FY"]
+    oe_hist = {}
+    for n in (3, 5, 7, 10):
+        if len(fy_oe) >= n:
+            span = fy_oe[-n:]
+            got = [v for v in span if v is not None]
+            first, last_v = span[0], span[-1]
+            cagr = ((last_v / first) ** (1 / (n - 1)) - 1) if (first and last_v and first > 0 and last_v > 0) else None
+            oe_hist[n] = {"avg": sum(got) / len(got) if got else None, "cagr": cagr, "n": len(got)}
     window = [r for r in rows[-a.window:] if r.owner_earnings is not None]
     norm = sum(r.owner_earnings for r in window) / len(window) if window else None
     if len(window) < a.window:
@@ -225,4 +246,4 @@ def compute(st: StatementSet, a: BuffettAssumptions) -> BuffettResult:
 
     return BuffettResult(rows, norm, [x.period for x in window], avg_int, shares, iv, price, mos, buy, upside,
                          pvgo_p, pvgo_b, oe_yield, exp_ret, downside,
-                         {"rates": rates, "growths": growths, "values": grid}, notes)
+                         {"rates": rates, "growths": growths, "values": grid}, notes, oe_hist)

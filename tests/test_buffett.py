@@ -82,3 +82,18 @@ def test_rate_must_exceed_growth():
     st, t = template_statements()
     r = compute(st, BuffettAssumptions(price=t["price"], discount_rate=0.02, growth=0.025))
     assert r.value_per_share is None and any("exceed" in n for n in r.notes)
+
+
+def test_owner_earnings_override_growth_and_history():
+    st, t = template_statements()
+    base = compute(st, BuffettAssumptions(price=t["price"]))
+    fy = [r for r in base.rows if r.period.startswith("FY")]
+    assert fy[-2].owner_earnings > 0
+    assert fy[-1].oe_growth == pytest.approx(fy[-1].owner_earnings / fy[-2].owner_earnings - 1)
+    assert set(base.oe_history) == {3, 5, 7, 10}
+    assert base.oe_history[3]["avg"] == pytest.approx(sum(r.owner_earnings for r in fy[-3:]) / 3)
+    assert base.oe_history[10]["n"] < 10          # the first year has no prior sales, so no owner earnings
+    a = BuffettAssumptions(price=t["price"], oe_override={"LTM Sep-2026": 500e6})
+    r = compute(st, a)
+    assert r.rows[-1].owner_earnings == 500e6 and r.rows[-1].oe_computed == base.rows[-1].owner_earnings
+    assert r.normalized_oe != base.normalized_oe

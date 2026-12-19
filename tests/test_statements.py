@@ -104,3 +104,19 @@ def test_edgar_raw_roundtrip(rol, rol_payload):
     # Every template row is reproduced (the extra FY2014 noise row is fine).
     for k, v in expected.items():
         assert got[k] == pytest.approx(v), k
+
+
+def test_split_restatement_puts_old_years_on_todays_basis():
+    import pandas as pd
+    from valueworkbench.edgar.statements import _split_events
+    f = lambda d: pd.Timestamp(d)
+    rows = [  # 4:1 split; FY2018 and FY2019 refiled in 2020 at 4x, FY2017 never refiled
+        ("2017-09-30", 5.25e9, "2019-10-31", "a"), ("2018-09-29", 5.0e9, "2019-10-31", "a"),
+        ("2018-09-29", 20.0e9, "2020-10-30", "b"), ("2019-09-28", 4.65e9, "2019-10-31", "a"),
+        ("2019-09-28", 18.6e9, "2020-10-30", "b"),
+    ]
+    t = pd.DataFrame([{"end": f(e), "val": v, "filed": f(d), "accn": a, "unit": "shares"} for e, v, d, a in rows])
+    ev = _split_events(t)
+    assert len(ev) == 1 and ev[0][1] == pytest.approx(4.0) and ev[0][0] == f("2020-10-30")
+    # one year moving by a ratio is an ordinary restatement, not a split
+    assert _split_events(t[t["end"] != f("2019-09-28")]) == []

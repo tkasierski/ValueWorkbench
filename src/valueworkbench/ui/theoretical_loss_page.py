@@ -65,7 +65,9 @@ class TheoreticalLossPage(PanelPage):
         self.pos.setDecimals(0)
         self.pos.setGroupSeparatorShown(True)
         self.pos.setMinimumWidth(150)
-        self.pos.editingFinished.connect(self._pos_changed)
+        self.pos.setPrefix("$ ")
+        self.pos.setSingleStep(1000)
+        self.pos.valueChanged.connect(self._pos_changed)   # updates as you type, not only on Enter
         pr.addWidget(self.pos)
         self.pos_note = QLabel("")
         self.pos_note.setStyleSheet(f"color: {theme.TEXT}; background: transparent;")
@@ -73,7 +75,7 @@ class TheoreticalLossPage(PanelPage):
         sl.addLayout(pr)
         self.notes = grid.note("", theme.AMBER)
         sl.addWidget(self.notes)
-        sc.setMaximumHeight(190)
+        sc.setMaximumHeight(230)
         p_s = self.add_panel("summary", "HOW MUCH COULD I LOSE?", sc, Qt.TopDockWidgetArea)
 
         self.tables = {}
@@ -228,11 +230,15 @@ class TheoreticalLossPage(PanelPage):
         t.setItem(n, 3, self._ro(show(r.get("expected_loss_ps"), "$"), None, True))
         theme.fit_columns(t)
 
+        pos = self.inputs.position
+
         def big(label, v):
             col = lossc(v)
             txt = "n/a" if v is None else f"{v:+.1%}"
+            usd = "" if v is None or not pos else (f"<div style='color:{col}'>{'-' if v < 0 else ''}"
+                                                   f"${abs(v * pos):,.0f} on ${pos:,.0f}</div>")
             return (f"<td style='padding-right:48px'><div style='color:{theme.MUTED}'>{label}</div>"
-                    f"<div style='color:{col}; font-size:26px; font-weight:700'>{txt}</div></td>")
+                    f"<div style='color:{col}; font-size:26px; font-weight:700'>{txt}</div>{usd}</td>")
         price = a.get("price")
         self.big.setText("<table><tr>" + big("Tangible book floor", r.get("tbv_loss")) +
                          big("Haircut liquidation", r.get("liq_loss")) +
@@ -243,8 +249,10 @@ class TheoreticalLossPage(PanelPage):
             usd = r["expected_loss_usd"]
             self.pos_note.setText(f"   {r['shares_bought']:,.0f} shares; expected loss {'-' if usd < 0 else ''}${abs(usd):,.0f} "
                                   f"({r['expected_loss_pos']:+.1%} of the position)")
+        elif pos and not price:
+            self.pos_note.setText("   Needs the share price (loads with market data) to turn this into shares.")
         else:
-            self.pos_note.setText("   Enter a position size to see the dollars at risk.")
+            self.pos_note.setText("   Enter a position size to see the dollars at risk in each case.")
         per = s.get("_period")
         self.notes.setText(" ".join(r.get("notes", [])) + (f"  Balance sheet as of {per}." if per else ""))
         self._loading = False

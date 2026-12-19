@@ -52,3 +52,46 @@ def test_13dg_and_13f():
     assert O.position(rows, "775711104", "")["shares"] == 45
     assert O.position(rows, "", "Rollins, Inc.")["value"] == 1500
     assert O.raw_url({"url": "https://x/a/b/xslF345X06/f.xml", "doc": "xslF345X06/f.xml"}) == "https://x/a/b/f.xml"
+
+
+def test_insider_txns_concurrent_cached_and_partial(tmp_path, monkeypatch):
+    import threading
+    import time as _t
+    monkeypatch.setenv("VALUEWORKBENCH_HOME", str(tmp_path))
+    monkeypatch.setattr(O, "_LIMITER", O._RateLimiter(1000))
+    today = date.today().isoformat()
+    filings = [{"form": "4", "filed": today, "accn": f"0000-{i:02d}", "url": f"https://x/{i}/xslF345X05/f.xml",
+                "doc": "xslF345X05/f.xml", "index": f"u{i}"} for i in range(30)]
+    filings.append({"form": "4", "filed": "2001-01-01", "accn": "old", "url": "https://x/o/f.xml", "doc": "f.xml"})
+    calls, threads = [], set()
+
+    class C(O.OwnershipClient):
+        def _get(self, url):
+            calls.append(url)
+            threads.add(threading.get_ident())
+            _t.sleep(0.01)
+            if "/7/" in url:
+                raise OSError("boom")
+            return F4.format(code="P", sh=int(url.split("/")[3]) + 1, fn="").encode()
+
+    c = C("test agent@example.com")
+    assert c.insider_txns(filings, cache_only=True) == ([], [], 30)
+    parts, prog = [], []
+    tx, errors, missing = c.insider_txns(filings, partial=parts.append, progress=lambda i, n: prog.append(n))
+    assert len(calls) == 30 and len(threads) > 1            # concurrent, old filing outside the lookback skipped
+    assert [t["shares"] for t in tx] == [i + 1 for i in range(30) if i != 7]   # filing order kept
+    assert errors == ["0000-07: OSError"] and missing == 0 and parts and prog == [30] * 30
+    calls.clear()
+    tx2, _e, missing = c.insider_txns(filings, cache_only=True)
+    assert tx2 == tx and missing == 1 and not calls           # saved copies only, nothing refetched
+    c.insider_txns(filings)
+    assert calls == [O.raw_url(filings[7])]                   # only the failed one is retried
+
+
+def test_rate_limiter_spaces_requests():
+    import time as _t
+    lim = O._RateLimiter(50)
+    t0 = _t.monotonic()
+    for _ in range(11):
+        lim.wait()
+    assert _t.monotonic() - t0 >= 0.19

@@ -401,17 +401,26 @@ def fetch(ticker: str, cik: str | None = None) -> MarketData:
                 est.analysts = est.analysts or n
         except Exception as exc:
             md.errors.append(f"{attr}: {exc}")
-    try:
-        md.daily = _daily_closes(yf, sym)
-        md.bench_daily = _daily_closes(yf, BENCHMARK)
-        md.small_daily = _daily_closes(yf, SMALL_CAP)
-        raw = t.history(period="10y", interval="1d", auto_adjust=False)
-        if raw is not None and not raw.empty:
-            md.raw_daily = {i.date().isoformat(): round(float(x), 4) for i, x in raw["Close"].dropna().items()}
-            if "Stock Splits" in raw.columns:
-                md.splits = {i.date().isoformat(): float(x) for i, x in raw["Stock Splits"].items() if x}
-    except Exception as exc:
-        md.errors.append(f"returns: {exc}")
+    # each series on its own: one failed download (benchmark, rate limit) must not blank the others
+    for field_, symbol in (("daily", sym), ("bench_daily", BENCHMARK), ("small_daily", SMALL_CAP)):
+        for attempt in range(2):
+            try:
+                setattr(md, field_, _daily_closes(yf, symbol))
+                break
+            except Exception as exc:
+                if attempt:
+                    md.errors.append(f"{field_}: {exc}")
+    for attempt in range(2):
+        try:
+            raw = t.history(period="10y", interval="1d", auto_adjust=False)
+            if raw is not None and not raw.empty:
+                md.raw_daily = {i.date().isoformat(): round(float(x), 4) for i, x in raw["Close"].dropna().items()}
+                if "Stock Splits" in raw.columns:
+                    md.splits = {i.date().isoformat(): float(x) for i, x in raw["Stock Splits"].items() if x}
+                break
+        except Exception as exc:
+            if attempt:
+                md.errors.append(f"prices as traded: {exc}")
     if cik:
         try:
             wiki = wikipedia_summary(cik)
@@ -464,6 +473,10 @@ def load(ticker: str, refresh: bool = False, cik: str | None = None) -> MarketDa
         return cached
     if not md.summary and not md.daily and cached:
         return cached        # offline or blocked: keep the last good copy
+    if cached:               # a partial failure keeps the last good copy of what failed
+        for f in ("daily", "bench_daily", "small_daily", "raw_daily", "splits"):
+            if not getattr(md, f) and getattr(cached, f):
+                setattr(md, f, getattr(cached, f))
     path.write_text(json.dumps(md.to_dict()))
     return md
 
