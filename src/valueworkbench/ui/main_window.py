@@ -56,7 +56,7 @@ STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
 # check the numbers, then write it down. The group bar picks a group; the tab bar shows its pages.
 GROUPS = [("BUSINESS", ["OVERVIEW", "SEGMENTS", "MOAT", "MANAGEMENT", "OWNERSHIP"]),
           ("WHAT MATTERS", ["WHERE TO CARE", "CRITICAL FACTORS", "NEWS"]),
-          ("VALUATION", ["BUFFETT STYLE", "MODEL", "REVERSE DCF", "THEORETICAL LOSS", "COMPS"]),
+          ("VALUATION", ["BUFFETT STYLE", "MODEL", "REVERSE DCF", "BASE RATES", "THEORETICAL LOSS", "COMPS"]),
           ("CHECKS", ["RATIOS", "SUMMARY", "FINANCIALS"]),
           ("RECORD", ["DOCUMENTS", "NOTES", "JOURNAL"])]
 FUNCTIONS = [(name, True) for _g, names in GROUPS for name in names]
@@ -403,6 +403,11 @@ class MainWindow(QMainWindow):
         self.news.journal.connect(self._add_journal_entry)
         self.rdcf = ReverseDcfPage()
         self.rdcf.changed.connect(lambda body: self._save_analysis("reverse_dcf", body))
+        from .base_rates_page import BaseRatesPage
+        self.base_rates = BaseRatesPage()
+        self.base_rates.source = lambda: (self.model.result,
+                                          (self.rdcf.sol or {}).get("projection") if self.rdcf.sol else None)
+        self.base_rates.changed.connect(lambda body: self._save_analysis("base_rates", body))
         self._md = None
         from ..ownership import OwnershipClient
         self.own = OwnershipPage(OwnershipClient(self.settings.sec_user_agent or "ValueWorkbench user@example.com"))
@@ -415,7 +420,7 @@ class MainWindow(QMainWindow):
         self.notes_page = NotesPage(self.store)
         self.tloss = TheoreticalLossPage()
         self.tloss.changed.connect(lambda body: self._save_analysis("theoretical_loss", body))
-        built = {"THEORETICAL LOSS": self.tloss, "NOTES": self.notes_page, "JOURNAL": self.journal, "OWNERSHIP": self.own, "REVERSE DCF": self.rdcf, "NEWS": self.news, "DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
+        built = {"BASE RATES": self.base_rates, "THEORETICAL LOSS": self.tloss, "NOTES": self.notes_page, "JOURNAL": self.journal, "OWNERSHIP": self.own, "REVERSE DCF": self.rdcf, "NEWS": self.news, "DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
                  "MODEL": self.model, "MOAT": self.moat, "RATIOS": self.ratios, "COMPS": self.comps,
                  "SUMMARY": self.summary, "FINANCIALS": body}
         for name, _ in FUNCTIONS:
@@ -1168,6 +1173,8 @@ class MainWindow(QMainWindow):
         self._md = None
         self.rdcf.inputs = RdcfInputs.from_body(self.store.load_assumptions(self.data.cik, "reverse_dcf"))
         self.rdcf.set_model(self.model.result, None)
+        self.base_rates.set_company(self.data.profile, self.store.load_assumptions(self.data.cik, "base_rates"))
+        self.base_rates.set_model(self.model.result, None)
         self._refresh_moat()
         self.summary.set_data(self.data.statements, self.data.profile)
         self.summary.request_refresh()

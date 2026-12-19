@@ -76,6 +76,16 @@ def test_window_populates(env, monkeypatch):
     win.model.a.overrides["growth_y1"] = 0.07
     win.model.recompute(save=True)
     assert store.load_assumptions("0000084839", "model")["overrides"]["growth_y1"] == 0.07
+    # base rates: the Model's 5y revenue CAGR is placed in the shipped SEC reference class
+    from valueworkbench.analysis import base_rates as BR
+    if BR.DATA_FILE.exists():
+        win.tabs.setCurrentIndex([win.tabs.tabText(i) for i in range(win.tabs.count())].index("BASE RATES"))
+        win.base_rates.refresh()
+        rows = [win.base_rates.marks_t.verticalHeaderItem(i).text() for i in range(win.base_rates.marks_t.rowCount())]
+        assert "Your Model" in rows and win.base_rates.headline.text().startswith("Median 5-year revenue CAGR")
+        win.base_rates.mine.setText("12")
+        win.base_rates.mine.editingFinished.emit()
+        assert store.load_assumptions("0000084839", "base_rates")["mine"]["sales_5"] == 0.12
     win._save_version("model", "base case")
     win.model.a.overrides["growth_y1"] = 0.02
     win.model.recompute(save=True)

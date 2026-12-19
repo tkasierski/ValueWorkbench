@@ -64,6 +64,30 @@ To build a standalone `.exe`, run `build_exe.bat`. It writes
 
 Back up that folder and you've backed up everything.
 
+## Base rates (VALUATION > BASE RATES)
+
+The outside view from Mauboussin, Callahan & Majd, *The Base Rate Book* (Credit Suisse, Sept 2016):
+before trusting a forecast, look at how often companies of the same size actually did it.
+The tab shows the spread of 1/3/5/10-year revenue CAGRs, net income CAGRs, or operating-margin
+changes for a reference class you choose (starting size in 2025 dollars, optionally the same SIC
+division or 2-digit SIC, starting margin band), and places this company's own history, your
+Model and the Reverse DCF's implied path in it. It lists the companies that did at least as well,
+so you can check whether they grew organically or by acquisition. It shows the 2016 book's figure
+for the same size bucket beside ours.
+
+The book used Credit Suisse HOLT data (top 1,000 global companies, 1950-2015). The update here is
+rebuilt from SEC XBRL "frames": every US filer, fiscal years CY2009-CY2025, about 90k company-years
+shipped in `src/valueworkbench/data/base_rates.csv.gz`. Rebuild it any time (a few minutes):
+
+```powershell
+.venv\Scripts\python scripts\build_base_rates.py --user-agent "Your Name you@example.com" --submissions-zip submissions.zip
+```
+
+`submissions.zip` is SEC's bulk file (www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip,
+~1.6 GB) and is only used for industry codes. Leave it out and the script asks SEC per company instead
+(slower). The build log lists every revenue value dropped as a tagging error (a lone year 10x off both
+neighbours).
+
 ## Layout
 
 ```
