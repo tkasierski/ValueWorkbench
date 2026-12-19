@@ -55,7 +55,7 @@ def test_latest_filing_wins_and_views():
     assert t.loc["Cloud", "2024-12-31"] == 95e6          # restated figure wins
     assert list(t.index) == ["Cloud", "Devices"]          # sorted by latest year
     v = S.view_table(seg, "segment", "Revenue", "$mm", 6)
-    assert v["table"].loc["Sum of members", "FY2025"] == 172e6
+    assert v["table"].loc["Sum of these lines", "FY2025"] == 172e6
     assert v["cagr"] is None or "3Y CAGR" not in v["cagr"]
     assert any("Recast in the 10-K filed 2026-02-01 (back to FY2024)" in n for n in v["notes"])
     mix = S.view_table(seg, "segment", "Revenue", "% of total", 6)["table"]
@@ -85,3 +85,19 @@ def test_renamed_members_are_linked():
     t = S.annual(seg, "product", "Revenue")
     assert sorted(t.index) == ["Commercial revenue", "Residential revenues", "Termite and ancillary revenues"]
     assert t.loc["Residential revenues", "2022-12-31"] == 1207e6
+
+
+def test_overlapping_breakdowns_are_separated():
+    # Zoetis-style: a total line, species (with sub-species), and product classes, all on one axis
+    yrs = ["2024-12-31", "2025-12-31"]
+    vals = {"Total Products": (100, 110), "Companion": (60, 66), "Livestock": (40, 44),
+            "Dogs": (55, 60), "Horses": (5, 6), "Cattle": (30, 33), "Swine": (10, 11),
+            "Vaccines": (50, 56), "Parasiticides": (35, 37), "Other pharma": (15, 17), "Contract mfg": (3, 4)}
+    t = pd.DataFrame({n: dict(zip(yrs, [v * 1e6 for v in vv])) for n, vv in vals.items()}).T[yrs]
+    b = S.find_breakdowns(t)
+    assert b["total_rows"] == ["Total Products"]
+    first, second = b["breakdowns"][0], b["breakdowns"][1]
+    assert first["top"] == ["Companion", "Livestock"]
+    assert ("Dogs", 1) in first["rows"] and ("Swine", 1) in first["rows"]
+    assert sorted(second["top"]) == ["Other pharma", "Parasiticides", "Vaccines"]
+    assert b["other"] == ["Contract mfg"]

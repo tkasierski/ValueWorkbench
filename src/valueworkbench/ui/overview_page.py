@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from datetime import date
 
@@ -46,16 +46,37 @@ class GrowthChart(QWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.lines: list[tuple[str, list[float], str]] = []
         self.span = ("", "")
+        self.dates: list[str] = []
+        self.hover: int | None = None
+        self.setMouseTracking(True)
 
-    def set_lines(self, lines, span=("", "")):
+    def set_lines(self, lines, span=("", ""), dates=None):
         self.lines = [x for x in lines if x[1]]
         self.span = span
+        self.dates = list(dates or [])
+        self.hover = None
+        self.update()
+
+    def _plot_rect(self):
+        return self.rect().adjusted(6, 22, -44, -20)
+
+    def mouseMoveEvent(self, e):
+        if not self.lines:
+            return
+        r = self._plot_rect()
+        n = len(self.lines[0][1])
+        x = min(max(e.position().x(), r.left()), r.right())
+        self.hover = round((x - r.left()) / max(r.width(), 1) * (n - 1))
+        self.update()
+
+    def leaveEvent(self, _):
+        self.hover = None
         self.update()
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = self.rect().adjusted(6, 22, -44, -20)
+        r = self._plot_rect()
         if not self.lines:
             p.setPen(QColor(theme.FAINT))
             p.drawText(self.rect(), Qt.AlignCenter, "No price history yet")
@@ -83,6 +104,39 @@ class GrowthChart(QWidget):
         p.drawText(QPointF(r.left(), r.bottom() + 15), self.span[0])
         w = p.fontMetrics().horizontalAdvance(self.span[1])
         p.drawText(QPointF(r.right() - w, r.bottom() + 15), self.span[1])
+        if self.hover is not None:
+            self._draw_hover(p, r, y_of)
+
+    def _draw_hover(self, p, r, y_of):
+        n = len(self.lines[0][1])
+        i = min(max(self.hover, 0), n - 1)
+        x = r.left() + i / max(n - 1, 1) * r.width()
+        p.setPen(QPen(QColor(theme.MUTED), 1, Qt.DotLine))
+        p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
+        rows = []
+        when = self.dates[i] if i < len(self.dates) else ""
+        if i == 0 and when:
+            when = f"start ({when})"
+        for name, ys, color in self.lines:
+            if i < len(ys):
+                v = ys[i]
+                p.setBrush(QColor(color))
+                p.setPen(Qt.NoPen)
+                p.drawEllipse(QPointF(x, y_of(v)), 3, 3)
+                rows.append((f"{name}  ${v:.2f}  ({(v - 1) * 100:+.1f}%)", color))
+        fm = p.fontMetrics()
+        w = max([fm.horizontalAdvance(when)] + [fm.horizontalAdvance(t) for t, _ in rows]) + 16
+        h = 16 * (len(rows) + 1) + 8
+        bx = x + 10 if x + 10 + w < r.right() else x - 10 - w
+        box = QRectF(bx, r.top() + 4, w, h)
+        p.setBrush(QColor(theme.PANEL))
+        p.setPen(QColor(theme.BORDER))
+        p.drawRoundedRect(box, 6, 6)
+        p.setPen(QColor(theme.TEXT))
+        p.drawText(QPointF(box.left() + 8, box.top() + 16), when)
+        for k, (t, color) in enumerate(rows):
+            p.setPen(QColor(color))
+            p.drawText(QPointF(box.left() + 8, box.top() + 16 * (k + 2)), t)
 
 
 class OverviewPage(PanelPage):
@@ -358,7 +412,7 @@ class OverviewPage(PanelPage):
         self._fill(self.risk, lab, [[fmt(s, k), fmt(bm, k)] for k in keys])
         self.chart.set_lines([(md.ticker if md else "Stock", s.get("path", []), theme.ACCENT),
                               (blabel, bm.get("path", []), theme.MUTED)],
-                             (s.get("start", ""), s.get("end", "")))
+                             (s.get("start", ""), s.get("end", "")), s.get("path_dates"))
         if s.get("path"):
             self.risk_note.setText(f"{self.period}, {s['n']} {market.FREQS[freq][0].lower()} total returns "
                                    f"(dividends reinvested), {s['start']} to {s['end']}.")

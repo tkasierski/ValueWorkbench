@@ -168,12 +168,12 @@ def segment_revenue(segments, st) -> list[tuple[str, float]]:
         t = S.view_table(segments, axis, "Revenue", "$mm", 1, st)["table"]
     except Exception:
         return []
-    skip = {"Sum of members", "Reported total", "Difference (corporate, eliminations, other)"}
+    skip = {"Sum of these lines", "Reported total", "Difference (corporate, eliminations, other)"}
     col = t.columns[-1]
     out = []
     for name in t.index:
         val = t.loc[name, col]
-        if name not in skip and val is not None and val == val and val > 0:
+        if name not in skip and not str(name).startswith(" ") and val is not None and val == val and val > 0:
             out.append((str(name), float(val)))
     return out if len(out) > 1 else []
 

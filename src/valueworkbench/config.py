@@ -16,8 +16,9 @@ def data_dir() -> Path:
     override = os.environ.get("VALUEWORKBENCH_HOME")
     if override:
         root = Path(override)
-    elif os.name == "nt" and os.environ.get("APPDATA"):
-        root = Path(os.environ["APPDATA"]) / "ValueWorkbench"
+    elif os.name == "nt":
+        # Fall back to the standard location if APPDATA isn't set (e.g. started from another program).
+        root = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "ValueWorkbench"
     else:
         root = Path.home() / ".valueworkbench"
     root.mkdir(parents=True, exist_ok=True)
@@ -45,12 +46,43 @@ class Settings:
 
     @classmethod
     def load(cls) -> "Settings":
-        p = cls.path()
-        if not p.exists():
-            return cls()
-        raw = json.loads(p.read_text(encoding="utf-8"))
+        raw = {}
+        for p in (cls.path(), Path.home() / ".valueworkbench" / "settings.json"):
+            try:
+                if p.exists():
+                    raw = json.loads(p.read_text(encoding="utf-8"))
+                    break
+            except (OSError, ValueError):
+                continue
         known = {k: raw[k] for k in cls.__dataclass_fields__ if k in raw}
-        return cls(**known)
+        s = cls(**known)
+        if not s.sec_user_agent:
+            s.sec_user_agent = _remembered_ua()     # second copy, in case the settings file went missing
+            if s.sec_user_agent and not os.environ.get("VALUEWORKBENCH_HOME"):
+                s.save()
+        return s
 
     def save(self) -> None:
         self.path().write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+        if not os.environ.get("VALUEWORKBENCH_HOME"):
+            _remember_ua(self.sec_user_agent)
+
+
+def _qsettings():
+    try:
+        from PySide6.QtCore import QSettings
+        return QSettings("ValueWorkbench", "ValueWorkbench")    # Windows registry, per user
+    except Exception:
+        return None
+
+
+def _remembered_ua() -> str:
+    q = _qsettings()
+    return str(q.value("sec_user_agent", "") or "") if q is not None else ""
+
+
+def _remember_ua(ua: str) -> None:
+    q = _qsettings()
+    if q is not None and ua:
+        q.setValue("sec_user_agent", ua)
+        q.sync()

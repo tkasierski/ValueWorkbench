@@ -58,12 +58,19 @@ class MixChart(QWidget):
             total = rows[col].sum() or 1
             y = r.bottom()
             for i, name in enumerate(rows.index):
-                h = rows.loc[name, col] / total * r.height()
-                p.fillRect(QRectF(r.left() + j * bw + bw * 0.15, y - h, bw * 0.7, h), QColor(PALETTE[i % len(PALETTE)]))
+                share = rows.loc[name, col] / total
+                h = share * r.height()
+                box = QRectF(r.left() + j * bw + bw * 0.15, y - h, bw * 0.7, h)
+                p.fillRect(box, QColor(PALETTE[i % len(PALETTE)]))
+                if h >= 13 and box.width() >= 26 and share >= 0.005:
+                    p.setPen(QColor("#0a0c0e"))
+                    p.drawText(box, Qt.AlignCenter, f"{share * 100:.0f}%")
                 y -= h
             p.setPen(QColor(theme.MUTED))
-            p.drawText(QRectF(r.left() + j * bw, r.bottom() + 4, bw, 16), Qt.AlignCenter, str(col).replace("FY", "'")[-3:]
-                       if len(str(col)) > 6 else str(col))
+            lab = str(col)
+            if p.fontMetrics().horizontalAdvance(lab) > bw - 4:
+                lab = "'" + lab[-2:] if lab[-2:].isdigit() else lab[:4]
+            p.drawText(QRectF(r.left() + j * bw, r.bottom() + 4, bw, 16), Qt.AlignCenter, lab)
         p.setFont(theme.ui_font(9))
         ly = r.top()
         for i, name in enumerate(rows.index):
@@ -92,6 +99,12 @@ class SegmentsPage(PanelPage):
         self.axis_box.currentIndexChanged.connect(self._axis_changed)
         self.metric_box = QComboBox()
         self.metric_box.currentIndexChanged.connect(self.render)
+        self.bd_box = QComboBox()
+        self.bd_box.setToolTip("Companies tag several overlapping views on one axis (e.g. by species and by product). "
+                               "Each breakdown here is a set of lines that adds up to the total.")
+        self.bd_box.setMinimumContentsLength(16)
+        self.bd_box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.bd_box.currentIndexChanged.connect(self.render)
         self.view_box = QComboBox()
         self.view_box.addItems(S.VIEWS)
         self.view_box.currentIndexChanged.connect(self.render)
@@ -100,7 +113,7 @@ class SegmentsPage(PanelPage):
         self.years.setValue(6)
         self.years.setPrefix("Years: ")
         self.years.valueChanged.connect(self.render)
-        for w in (self.axis_box, self.metric_box, self.view_box, self.years):
+        for w in (self.axis_box, self.bd_box, self.metric_box, self.view_box, self.years):
             bar.addWidget(w)
         bar.addStretch()
         bl.addLayout(bar)
@@ -147,6 +160,9 @@ class SegmentsPage(PanelPage):
 
     def _axis_changed(self, *_):
         a = self.axis_box.currentData()
+        self.bd_box.blockSignals(True)
+        self.bd_box.clear()
+        self.bd_box.blockSignals(False)
         self.metric_box.blockSignals(True)
         current = self.metric_box.currentText()
         self.metric_box.clear()
@@ -169,7 +185,15 @@ class SegmentsPage(PanelPage):
             self.chart.set_data(None)
             return
         metric = self.metric_box.currentText()
-        r = S.view_table(self.seg, a, metric, self.view_box.currentText(), self.years.value(), self.st)
+        k = max(self.bd_box.currentIndex(), 0)
+        r = S.view_table(self.seg, a, metric, self.view_box.currentText(), self.years.value(), self.st, k)
+        names = r.get("breakdowns", [])
+        if [self.bd_box.itemText(i) for i in range(self.bd_box.count())] != names:
+            self.bd_box.blockSignals(True)
+            self.bd_box.clear()
+            self.bd_box.addItems(names)
+            self.bd_box.setCurrentIndex(r.get("breakdown", 0))
+            self.bd_box.blockSignals(False)
         t, kind, cagr = r["table"], r["kind"], r["cagr"]
         cols = list(t.columns) + (list(cagr.columns) if cagr is not None else [])
         self.table.clear()
@@ -177,7 +201,7 @@ class SegmentsPage(PanelPage):
         self.table.setColumnCount(len(cols))
         self.table.setHorizontalHeaderLabels(cols)
         self.table.setVerticalHeaderLabels([str(x) for x in t.index])
-        special = {"Sum of members", "Reported total", "Difference (corporate, eliminations, other)"}
+        special = {"Sum of these lines", "Reported total", "Difference (corporate, eliminations, other)"}
         for i, name in enumerate(t.index):
             for j, c in enumerate(cols):
                 v = t.loc[name, c] if c in t.columns else cagr.loc[name, c]
@@ -192,13 +216,18 @@ class SegmentsPage(PanelPage):
                                             else theme.AMBER))
                 if c not in t.columns:
                     it.setForeground(QColor(theme.BLUE))
+                elif str(name).startswith("    "):
+                    it.setForeground(QColor(theme.MUTED))
                 self.table.setItem(i, j, it)
         theme.fit_columns(self.table)
         self.notes.setText("\n".join(r["notes"]))
         n_filings = self.seg[self.seg["axis"] == a]["accn"].nunique()
         self.src.setText(f"Source: {n_filings} 10-K XBRL filings (single-axis facts on "
                          f"{S.AXIS_LABELS[a].lower()}). $mm unless %. Latest filing wins for each year. "
-                         f"Blue = CAGR on the dollar figures.")
-        shares = S.view_table(self.seg, a, metric, "$mm", self.years.value(), self.st)["table"]
-        shares = shares.drop(index=[x for x in shares.index if x in special], errors="ignore")
+                         f"Labels are the company's own XBRL tags. Blue = CAGR / averages.")
+        dollars = S.view_table(self.seg, a, metric, "$mm", self.years.value(), self.st, k)
+        top = dollars.get("top") or []
+        shares = dollars["table"].loc[[x for x in dollars["table"].index if x in top]] if top else None
         self.chart.set_data(shares)
+        self.chart_note.setText("Mix of the lines in this breakdown by year (largest six, rest as Other)." if top
+                                else "Pick a breakdown that adds up to the total to see the mix.")

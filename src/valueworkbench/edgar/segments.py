@@ -215,13 +215,20 @@ def recasts(seg: pd.DataFrame, axis: str, metric: str, tol: float = 0.02) -> lis
     return sorted(out.items())
 
 
-def view_table(seg: pd.DataFrame, axis: str, metric: str, view: str, years: int, st=None) -> dict:
+def view_table(seg: pd.DataFrame, axis: str, metric: str, view: str, years: int, st=None,
+               breakdown: int = 0) -> dict:
     """Table for the Segments tab: {"table": DataFrame (rows x period labels), "notes": [...],
-    "kind": "$"|"%", "cagr": DataFrame|None}."""
+    "kind": "$"|"%", "cagr": DataFrame|None, "breakdowns": [names], "breakdown": index used,
+    "top": [row labels that add up to the total]}.
+
+    Members are shown one breakdown at a time (see find_breakdowns), so lines that overlap
+    (a species and the product classes sold to it) are never added together. The last option
+    in "breakdowns" is every line, with no sum."""
     base = annual(seg, axis, metric)
     notes: list[str] = []
+    empty = {"table": pd.DataFrame(), "kind": "$", "cagr": None, "breakdowns": [], "breakdown": 0, "top": []}
     if base.empty:
-        return {"table": pd.DataFrame(), "notes": ["No figures for this view."], "kind": "$", "cagr": None}
+        return dict(empty, notes=["No figures for this view."])
     cols = list(base.columns)[-years:]
     t = base[cols]
     t = t[t.notna().any(axis=1)]
@@ -236,14 +243,30 @@ def view_table(seg: pd.DataFrame, axis: str, metric: str, view: str, years: int,
     total_key = TOTAL_KEYS.get(metric)
     reported = pd.Series({c: (st.value(total_key, label(c)) if st is not None and total_key else None) for c in cols},
                          dtype=float)
-    summed = t.sum(axis=0, min_count=1)
-    for c in cols:
-        r, sm = reported.get(c), summed.get(c)
-        if r and sm and sm > r * 1.02 and metric != "Assets":
-            notes.append(f"{label(c)}: members add up to more than the reported total ({sm / 1e6:,.0f} vs "
-                         f"{r / 1e6:,.0f}mm). Some members overlap (e.g. a product line and its group); "
-                         f"don't add them up.")
-            break
+    bd = find_breakdowns(t, reported if reported.notna().any() else None)
+    names = [b["name"] for b in bd["breakdowns"]] + ["All lines (they overlap, so no total)"]
+    k = breakdown if 0 <= breakdown < len(names) else 0
+    flat = k == len(names) - 1
+    if flat:
+        rows = [(n, 0) for n in t.index]
+        top = []
+        notes.append("Every line the company tags on this axis. Some overlap (a group and its parts, or two "
+                     "different ways of slicing the same sales), so they are not added up here.")
+    else:
+        b = bd["breakdowns"][k]
+        rows, top = b["rows"], b["top"]
+        if bd["other"]:
+            notes.append("Not part of this breakdown: " + ", ".join(bd["other"][:6])
+                         + (" …" if len(bd["other"]) > 6 else "") + " (see All lines).")
+        if any(d for _n, d in rows):
+            notes.append("Indented lines add up to the line above them.")
+    if not bd["breakdowns"] and not flat:
+        rows, top = [(n, 0) for n in t.index if n not in bd["total_rows"]], []
+    labels = [("    " * d) + n for n, d in rows]
+    names_of = dict(zip(labels, [n for n, _d in rows]))
+    sub = t.loc[[n for n, _d in rows]]
+    sub.index = labels
+    summed = sub.loc[["    " * 0 + n for n in top]].sum(axis=0, min_count=1) if top else None
     rc = [(f, e) for f, e in recasts(seg, axis, metric) if e > cols[0]]
     if rc:
         parts = ", ".join(f"{f} (back to {label(e)})" for f, e in rc)
@@ -253,37 +276,171 @@ def view_table(seg: pd.DataFrame, axis: str, metric: str, view: str, years: int,
     kind = "$"
     cagr = None
     if view == "$mm":
-        out = t.copy()
-        out.loc["Sum of members"] = summed
+        out = sub.copy()
+        if summed is not None:
+            out.loc["Sum of these lines"] = summed
         if reported.notna().any():
             out.loc["Reported total"] = reported
-            out.loc["Difference (corporate, eliminations, other)"] = reported - summed
+            if summed is not None:
+                out.loc["Difference (corporate, eliminations, other)"] = reported - summed
         n = len(cols) - 1
         cagr = pd.DataFrame(index=out.index)
         for yrs in (3, 5):
             if n >= yrs:
-                a, b = out[cols[-1 - yrs]], out[cols[-1]]
+                a, b_ = out[cols[-1 - yrs]], out[cols[-1]]
                 cagr[f"{yrs}Y CAGR"] = [((y / x) ** (1 / yrs) - 1) if pd.notna(x) and pd.notna(y) and x > 0 and y > 0
-                                        else None for x, y in zip(a, b)]
+                                        else None for x, y in zip(a, b_)]
     elif view == "% of total":
-        denom = reported.where(reported.notna(), summed) if metric in ("Revenue",) else summed
-        out = t.div(denom, axis=1)
+        denom = summed if summed is not None else None
+        if metric == "Revenue" and reported.notna().any():
+            denom = reported.where(reported.notna(), summed) if summed is not None else reported
+        if denom is None:
+            return dict(empty, notes=notes + ["Pick a breakdown (not All lines) to see shares of the total."])
+        out = sub.div(denom, axis=1)
         kind = "%"
         notes.append("Share of the reported total." if metric == "Revenue" and reported.notna().any()
-                     else "Share of the sum of members.")
+                     else "Share of the sum of these lines.")
     elif view == "YoY growth":
-        full = base.loc[t.index]
+        full = base.loc[[names_of[x] for x in labels]]
+        full.index = labels
+        if summed is not None:
+            full.loc["Sum of these lines"] = base.loc[top].sum(axis=0, min_count=1)
         prev = full.shift(1, axis=1)
-        out = (full / prev - 1).where(prev > 0)[cols]
+        g = (full / prev - 1).where(prev > 0)
+        out = g[cols]
         kind = "%"
+        cagr = pd.DataFrame(index=out.index)
+        for yrs in (3, 5):
+            if len(cols) >= yrs:
+                cagr[f"{yrs}Y avg"] = out[cols[-yrs:]].mean(axis=1, skipna=False)
+        notes.append("Blue columns: simple average of the last 3 and 5 years' growth rates.")
     else:  # Margin: metric / revenue, same member and year
         rev = annual(seg, axis, "Revenue")
         if metric == "Revenue" or rev.empty:
-            return {"table": pd.DataFrame(), "kind": "%", "cagr": None,
-                    "notes": ["Pick a metric other than Revenue (e.g. Operating income) to see margins."]}
-        out = t.div(rev.reindex(index=t.index, columns=cols))
+            return dict(empty, notes=["Pick a metric other than Revenue (e.g. Operating income) to see margins."],
+                        kind="%")
+        r_ = rev.reindex(index=[names_of[x] for x in labels], columns=cols)
+        r_.index = labels
+        out = sub.div(r_)
         kind = "%"
     out.columns = [label(c) for c in cols]
     if cagr is not None:
         cagr = cagr.reindex(out.index)
-    return {"table": out, "notes": notes, "kind": kind, "cagr": cagr}
+    return {"table": out, "notes": notes, "kind": kind, "cagr": cagr, "breakdowns": names, "breakdown": k,
+            "top": top}
+
+
+# ----- breakdowns: which members add up to which -----
+
+def _subset_sum(target: float, pool: list[tuple[str, float]], tol: float, max_k: int = 16,
+                budget: int = 600_000, accept=None) -> list[list[str]]:
+    """Smallest subsets of pool (name, value>0) whose values sum to target within tol (relative)
+    and pass accept(subset). Searches sizes 1..max_k; returns those of the first size with any."""
+    items = sorted([(n, v) for n, v in pool if v and v > 0 and v <= target * (1 + tol)], key=lambda x: -x[1])
+    lo, hi = target * (1 - tol), target * (1 + tol)
+    suffix = [0.0] * (len(items) + 1)
+    for i in range(len(items) - 1, -1, -1):
+        suffix[i] = suffix[i + 1] + items[i][1]
+    steps = [0]
+    for k in range(1, min(max_k, len(items)) + 1):
+        found: list[list[str]] = []
+
+        def dfs(start, chosen, total):
+            steps[0] += 1
+            if steps[0] > budget or len(found) > 20:
+                return
+            if len(chosen) == k:
+                if lo <= total <= hi:
+                    sub = [items[i][0] for i in chosen]
+                    if accept is None or accept(sub):
+                        found.append(sub)
+                return
+            for i in range(start, len(items)):
+                if len(items) - i < k - len(chosen):
+                    break
+                v = items[i][1]
+                if total + v > hi:
+                    continue
+                if total + suffix[i] < lo:      # even taking everything left can't reach it
+                    break
+                dfs(i + 1, chosen + [i], total + v)
+        dfs(0, [], 0.0)
+        if found:
+            return found
+        if steps[0] > budget:
+            break
+    return []
+
+
+def _holds(t: pd.DataFrame, parent: pd.Series, kids: list[str], tol: float) -> bool:
+    """The children add up to the parent in every year where all of them are reported."""
+    ok = 0
+    for c in t.columns:
+        p = parent.get(c)
+        vals = t.loc[kids, c]
+        if p is None or pd.isna(p) or vals.isna().any():
+            continue
+        if not p or abs(vals.sum() / p - 1) > tol:
+            return False
+        ok += 1
+    return ok > 0
+
+
+def find_breakdowns(t: pd.DataFrame, total: pd.Series | None = None, tol: float = 0.006) -> dict:
+    """Split one axis's members into breakdowns that each add up to the total.
+
+    Companies tag several overlapping views on one axis (e.g. Zoetis: by species, and by product
+    class, plus a total line). Summing all of them is meaningless. Here we find, for the latest
+    year, the smallest set of members adding up to the total, then which members add up to each
+    of those (one level of detail), remove them, and repeat. Every sum is checked in every year
+    where all its members are reported. Returns {"total_rows": [...], "breakdowns": [{"name",
+    "rows": [(label, depth)], "top": [...]}], "other": [labels in no breakdown], "target": Series}.
+    """
+    if t is None or t.empty:
+        return {"total_rows": [], "breakdowns": [], "other": [], "target": None}
+    last = t.columns[-1]
+    names = [n for n in t.index if pd.notna(t.loc[n, last]) and t.loc[n, last] > 0]
+    total_rows = [n for n in names if str(n).lower().startswith("total")]
+    target = None
+    if total_rows:
+        target = t.loc[total_rows[0]]
+    elif total is not None and pd.notna(total.get(last)):
+        target = total
+    if target is None or pd.isna(target.get(last)):
+        rest = [n for n in t.index if n not in total_rows]       # nothing to check a sum against
+        return {"total_rows": total_rows, "target": None, "other": [],
+                "breakdowns": [{"name": "All lines (no reported total to check the sum)", "rows": [(n, 0) for n in rest],
+                                "top": rest}]}
+    remaining = [n for n in names if n not in total_rows]
+    breakdowns = []
+
+    def best(parent: pd.Series, pool: list[str]) -> list[str] | None:
+        cands = _subset_sum(float(parent[last]), [(n, float(t.loc[n, last])) for n in pool], tol,
+                            accept=lambda c: _holds(t, parent, c, tol * 2))
+        # several fits: prefer the one with the longest history
+        return max(cands, key=lambda c: int(t.loc[c].notna().sum(axis=1).sum())) if cands else None
+
+    while len(breakdowns) < 4:
+        top = best(target, remaining)
+        if not top or (len(top) == 1 and len(remaining) > 1 and not breakdowns):
+            if not top:
+                break
+        pool = [n for n in remaining if n not in top]
+        rows = []
+        for m in sorted(top, key=lambda n: -t.loc[n, last]):
+            rows.append((m, 0))
+            kids = best(t.loc[m], pool) if len(pool) > 1 else None
+            if kids and len(kids) > 1:
+                for k in sorted(kids, key=lambda n: -t.loc[n, last]):
+                    rows.append((k, 1))
+                pool = [n for n in pool if n not in kids]
+        breakdowns.append({"rows": rows, "top": sorted(top, key=lambda n: -t.loc[n, last])})
+        remaining = pool
+        if len(top) == 1:
+            break
+    for b in breakdowns:
+        tops = b["top"]
+        lead = " / ".join(tops[:3]) + (f" + {len(tops) - 3} more" if len(tops) > 3 else "")
+        b["name"] = f"{len(tops)} line{'' if len(tops) == 1 else 's'}: {lead}"
+    other = [n for n in t.index if n not in total_rows and all(n not in [r[0] for r in b["rows"]] for b in breakdowns)]
+    return {"total_rows": total_rows, "breakdowns": breakdowns, "other": other, "target": target}

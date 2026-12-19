@@ -260,6 +260,7 @@ def risk_stats(stock: dict[str, float], bench: dict[str, float], per_year: int =
         downside_dev=math.sqrt(sum(min(x, 0.0) ** 2 for x in r) / n) * math.sqrt(per_year),
         max_drawdown=mdd,
         path=path,
+        path_dates=[s[0][0]] + [k for k, _ in s],   # first point is the base just before the first return
         start=s[0][0], end=s[-1][0],
     )
     for suffix, bb in (("", b), ("2", dict(bench2 or {}))):

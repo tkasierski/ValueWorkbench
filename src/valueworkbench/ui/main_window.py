@@ -15,7 +15,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QPixmap, QAction, QBrush, QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QFrame, QScrollArea, QStackedWidget, QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QHBoxLayout,
+    QFrame, QListWidget, QListWidgetItem, QScrollArea, QStackedWidget, QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout, QHBoxLayout,
     QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QDoubleSpinBox, QSpinBox, QTabBar, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
@@ -112,6 +112,11 @@ class SettingsDialog(QDialog):
         form.addRow(self.bk_on)
         form.addRow("Backup folder", row)
         form.addRow(self.bk_note)
+        from ..config import data_dir
+        where = QLabel(f"Saved once, remembered every time. Your settings and work live in {data_dir()}")
+        where.setObjectName("Meta")
+        where.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        form.addRow(where)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -198,6 +203,74 @@ class PriceRefresher(QObject):
             except Exception:
                 pass
         self.done.emit()
+
+
+class MapDialog(QDialog):
+    """Pick our line for a filed line: suggestions first, same statement next, with a search box."""
+
+    @classmethod
+    def pick(cls, parent, row, items) -> str | None:
+        d = cls(parent, row, items)
+        return d.choice if d.exec() == QDialog.Accepted else None
+
+    def __init__(self, parent, row, items):
+        super().__init__(parent)
+        from ..edgar.mapping import line_homes
+        self.setWindowTitle("Map filed line")
+        self.resize(520, 520)
+        self.choice = None
+        lay = QVBoxLayout(self)
+        head = QLabel(f"“{row['label']}”  ({fmt(row['value'], 'USD')} $mm) is the same as:")
+        head.setWordWrap(True)
+        lay.addWidget(head)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Type to filter")
+        lay.addWidget(self.search)
+        self.list = QListWidget()
+        lay.addWidget(self.list, 1)
+        homes = line_homes()
+        sugg = [s_["key"] for s_ in (row.get("suggestions") or [])]
+        same = [k for k, (_i, stmt) in homes.items() if stmt == row["statement"] and k not in sugg]
+        other = [k for k in homes if k not in sugg and k not in same]
+        self.entries = []
+        for group, keys in (("Suggested", sugg), ("Same statement", same), ("Everything else", other)):
+            if not keys:
+                continue
+            self.entries.append((None, group))
+            for k in keys:
+                self.entries.append((k, f"   {homes[k][0].label}   [{k}]"))
+        self._fill()
+        self.search.textChanged.connect(self._fill)
+        self.list.itemDoubleClicked.connect(lambda *_: self.accept())
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def _fill(self, *_):
+        f = self.search.text().strip().lower()
+        self.list.clear()
+        for k, text in self.entries:
+            if k is None:
+                it = QListWidgetItem(text.upper())
+                it.setFlags(Qt.NoItemFlags)
+                it.setForeground(QBrush(QColor(theme.AMBER)))
+            elif f and f not in text.lower():
+                continue
+            else:
+                it = QListWidgetItem(text)
+                it.setData(Qt.UserRole, k)
+            self.list.addItem(it)
+        for i in range(self.list.count()):
+            if self.list.item(i).data(Qt.UserRole):
+                self.list.setCurrentRow(i)
+                break
+
+    def accept(self):
+        it = self.list.currentItem()
+        self.choice = it.data(Qt.UserRole) if it else None
+        if self.choice:
+            super().accept()
 
 
 def app_icon():
@@ -610,6 +683,7 @@ class MainWindow(QMainWindow):
         self._auto_backup()
         self.save_layouts()
         self.comps.wait()
+        self.own.wait()
         for name in ("_thread", "_mthread", "_pthread"):
             t = getattr(self, name, None)
             if t is not None and t.isRunning():
@@ -690,27 +764,47 @@ class MainWindow(QMainWindow):
         dock.setObjectName("FiledDock")
         panel = QWidget()
         lay = QVBoxLayout(panel)
-        hint = QLabel("Lines on the latest 10-K / 10-Q that match none of ours. Map one once and it applies to every year.")
+        hint = QLabel("Lines on the latest 10-K / 10-Q that match none of ours, biggest first. Most need nothing. "
+                      "Where one fills a gap, a suggestion appears: select it and press Use suggestion. "
+                      "A mapping applies to every year.")
         hint.setObjectName("Meta")
         hint.setWordWrap(True)
         lay.addWidget(hint)
         self.filed_table = QTableWidget(0, 3)
-        self.filed_table.setHorizontalHeaderLabels(["Stmt", "Filed label", "Latest $mm"])
+        self.filed_table.setHorizontalHeaderLabels(["", "Filed line  → suggestion", "$mm"])
         self.filed_table.verticalHeader().setVisible(False)
         self.filed_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.filed_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.filed_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.filed_table.verticalHeader().setDefaultSectionSize(26)
         self.filed_table.setShowGrid(False)
+        self.filed_table.itemDoubleClicked.connect(lambda *_: self.map_selected())
+        self.filed_table.horizontalHeader().sectionResized.connect(
+            lambda i, *_: self._fit_filed_rows() if i == 1 else None)
         lay.addWidget(self.filed_table)
+        self.filed_all = QCheckBox("Show hidden lines")
+        self.filed_all.setToolTip("Small lines (under 1% of revenue, or of assets for the balance sheet), lines the "
+                                  "app never needs (totals, equity detail, roll-forwards) and ones you ignored")
+        self.filed_all.toggled.connect(lambda *_: self.populate_filed())
+        lay.addWidget(self.filed_all)
         row = QHBoxLayout()
-        b = QPushButton("Map to line…")
+        acc = QPushButton("Use suggestion")
+        acc.setObjectName("Primary")
+        acc.clicked.connect(self.accept_suggestions)
+        b = QPushButton("Map to…")
         b.clicked.connect(self.map_selected)
+        ig = QPushButton("Ignore")
+        ig.setToolTip("Hide this line from the list (you can show it again with the checkbox)")
+        ig.clicked.connect(self.ignore_filed)
         u = QPushButton("Undo a mapping…")
         u.clicked.connect(self.unmap)
-        row.addWidget(b)
-        row.addWidget(u)
+        for w_ in (acc, b):
+            row.addWidget(w_)
         lay.addLayout(row)
+        row2 = QHBoxLayout()
+        for w_ in (ig, u):
+            row2.addWidget(w_)
+        lay.addLayout(row2)
         panel.setMinimumWidth(360)
         dock.setWidget(panel)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
@@ -1232,42 +1326,100 @@ class MainWindow(QMainWindow):
         self.chip_checks.style().polish(self.chip_checks)
 
     def populate_filed(self):
-        u = self.data.unmapped
+        from ..edgar import suggest as G
+        u = self.data.unmapped if self.data else None
         if u is None or u.empty:
             self.filed_table.setRowCount(0)
+            self._filed_rows = None
             return
-        latest = u.sort_values("end", ascending=False).drop_duplicates(["statement", "concept"])
-        latest = latest.sort_values(["statement", "label"])
-        self.filed_table.setRowCount(len(latest))
-        self._filed_rows = latest.reset_index(drop=True)
+        ignored = set((self.store.load_assumptions(self.data.cik, "filed_ignored") or {}).get("concepts", []))
+        t = G.table(u, self.data.statements, ignored)
+        hidden = int((t["small"] | t["ignored"]).sum())
+        if not self.filed_all.isChecked():
+            t = t[~(t["small"] | t["ignored"])]
+        self._filed_rows = t.reset_index(drop=True)
+        self.filed_all.setText(f"Show {hidden} hidden lines (small, not needed, ignored)")
+        self.filed_table.setRowCount(len(self._filed_rows))
         for r, row in self._filed_rows.iterrows():
-            vals = [STATEMENT_NAMES.get(row["statement"], row["statement"]), row["label"],
-                    fmt(row["value"], "USD")]
+            best = row["best"]
+            sug = ""
+            if row.get("no_need"):
+                sug = "not needed"
+            elif row["ignored"]:
+                sug = "ignored"
+            elif best:
+                sug = (f"already shown as {best['label']}" if best["duplicate"] else "→ " + best["label"])
+            vals = [row["statement"], "", fmt(row["value"], "USD")]
+            tip = f"{row['label']}\n{row['concept']}\nperiod ending {row['end']}"
+            if best:
+                tip += f"\n\nSuggested: {best['label']} ({best['why']})"
             for col, text in enumerate(vals):
                 it = QTableWidgetItem(str(text))
-                it.setToolTip(f"{row['label']}\n{row['concept']}\nperiod ending {row['end']}")
-                if col == 0:
+                it.setToolTip(tip)
+                if col == 0 or row["small"] or row["ignored"]:
                     it.setForeground(QBrush(QColor(theme.MUTED)))
                 if col == 2:
                     it.setFont(self.mono)
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 self.filed_table.setItem(r, col, it)
+            import html as _h
+            color = theme.MUTED if (row["small"] or row["ignored"]) else theme.TEXT
+            txt = f"<span style='color:{color}'>{_h.escape(str(row['label']))}</span>"
+            if sug:
+                sc = theme.BLUE if best and not best["duplicate"] and sug.startswith("→") else theme.FAINT
+                txt += f"<br><span style='color:{sc}'>{_h.escape(sug)}</span>"
+            lab = QLabel(txt)
+            lab.setWordWrap(True)
+            lab.setToolTip(tip)
+            lab.setStyleSheet("background: transparent; padding: 2px 4px;")
+            lab.setAttribute(Qt.WA_TransparentForMouseEvents)
+            self.filed_table.setCellWidget(r, 1, lab)
         self.filed_table.resizeColumnToContents(0)
         self.filed_table.resizeColumnToContents(2)
+        self._fit_filed_rows()
+
+    def _fit_filed_rows(self, *_):
+        w = self.filed_table.columnWidth(1)
+        for r in range(self.filed_table.rowCount()):
+            lab = self.filed_table.cellWidget(r, 1)
+            if lab is not None:
+                self.filed_table.setRowHeight(r, max(26, lab.heightForWidth(w - 14) + 8))
+
+    def _selected_filed(self) -> list:
+        if getattr(self, "_filed_rows", None) is None:
+            return []
+        return [self._filed_rows.iloc[i.row()] for i in self.filed_table.selectionModel().selectedRows()]
+
+    def accept_suggestions(self):
+        rows = [r for r in self._selected_filed() if r["best"] and not r["best"]["duplicate"]]
+        if not rows:
+            QMessageBox.information(self, "Use suggestion", "Select a line that has a suggestion (blue) first.")
+            return
+        for r in rows:
+            self.store.set_tag_map(self.data.cik, r["concept"], r["best"]["key"],
+                                   f"suggestion accepted for label '{r['label']}'")
+        self._rebuild(f"Mapped {len(rows)} line{'s' if len(rows) > 1 else ''}. Check the tie-outs in CHECKS.")
+
+    def ignore_filed(self):
+        rows = self._selected_filed()
+        if not rows:
+            return
+        body = self.store.load_assumptions(self.data.cik, "filed_ignored") or {}
+        concepts = set(body.get("concepts", []))
+        for r in rows:
+            concepts.symmetric_difference_update({r["concept"]})      # ignore, or un-ignore if already ignored
+        self.store.save_assumptions(self.data.cik, "filed_ignored", {"concepts": sorted(concepts)})
+        self.populate_filed()
 
     def map_selected(self):
-        rows = self.filed_table.selectionModel().selectedRows()
+        rows = self._selected_filed()
         if not rows or not self.data:
             return
-        row = self._filed_rows.iloc[rows[0].row()]
-        choices = [f"{i.label}  [{k}]" for k, i in self.items.items() if i.tags]
-        choice, ok = QInputDialog.getItem(self, "Map filed line",
-                                          f"'{row['label']}' ({row['concept']}) is the same as:", choices, 0, False)
-        if not ok:
-            return
-        key = choice.rsplit("[", 1)[1].rstrip("]")
-        self.store.set_tag_map(self.data.cik, row["concept"], key, f"mapped from label '{row['label']}'")
-        self._rebuild(f"Mapped {row['concept']} → {key} for {self.data.ticker or self.data.cik}.")
+        row = rows[0]
+        key = MapDialog.pick(self, row, self.items)
+        if key:
+            self.store.set_tag_map(self.data.cik, row["concept"], key, f"mapped from label '{row['label']}'")
+            self._rebuild(f"Mapped {row['concept']} → {key} for {self.data.ticker or self.data.cik}.")
 
     def unmap(self):
         if not self.data:

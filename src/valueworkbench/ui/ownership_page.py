@@ -1,7 +1,7 @@
 """OWNERSHIP tab: insider trades (Form 4), 5%+ holders (13D/G), institutions, managers you watch."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QObject, QThread, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QComboBox, QHBoxLayout, QLineEdit, QPushButton, QTableWidget
 
@@ -19,6 +19,29 @@ def _mm(v):
     return "" if v is None else f"{v / 1e6:,.1f}"
 
 
+class Fetcher(QObject):
+    """Downloads Form 4s, 13D/Gs and Yahoo's institution list off the UI thread (file cache only)."""
+    progress = Signal(int, int)
+    done = Signal(object)        # institutions dict or None
+
+    def __init__(self, client, filings, ticker):
+        super().__init__()
+        self.client, self.filings, self.ticker = client, filings, ticker
+
+    def run(self):
+        inst = None
+        try:
+            self.client.insider_txns(self.filings, progress=lambda i, n: self.progress.emit(i, n), cache_only=False)
+            self.client.big_holders(self.filings, cache_only=False)
+        except Exception:  # noqa: BLE001 - shown as "couldn't be read" by the cached pass
+            pass
+        try:
+            inst = O.institutions(self.ticker) if self.ticker else None
+        except Exception:  # noqa: BLE001
+            inst = None
+        self.done.emit(inst)
+
+
 class OwnershipPage(PanelPage):
     page_key = "ownership"
     watch_changed = Signal(list)      # manager CIKs, shared across companies
@@ -33,12 +56,15 @@ class OwnershipPage(PanelPage):
         self.holders: list[dict] = []
         self.watch_ciks: list[str] = []
         self.rows: list[dict] = []
+        self._fetched_for = None
+        self._fthread = None
 
         sc, sl = card()
         bar = QHBoxLayout()
-        b = QPushButton("Load insider filings (2 yrs)")
-        b.setToolTip("Downloads each Form 4 once from SEC (about 0.4 s each); later loads use the saved copies.")
-        b.clicked.connect(lambda: self.load(cache_only=False))
+        b = QPushButton("Check for new filings")
+        b.setToolTip("Loads automatically when you open this tab. Each Form 4 is downloaded once from SEC "
+                     "(about 0.4 s each); later loads use the saved copies.")
+        b.clicked.connect(lambda: self.fetch(force=True))
         bar.addWidget(b)
         bar.addStretch()
         sl.addLayout(bar)
@@ -82,7 +108,7 @@ class OwnershipPage(PanelPage):
 
         ic, il = card()
         ib = QHBoxLayout()
-        bi = QPushButton("Load institutions")
+        bi = QPushButton("Reload institutions")
         bi.clicked.connect(self.load_institutions)
         ib.addWidget(bi)
         ib.addStretch()
@@ -126,6 +152,51 @@ class OwnershipPage(PanelPage):
         self.w_table.setRowCount(0)
         self.load(cache_only=True)
         self._render_watch_list()
+        if self.isVisible():
+            self.fetch()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.fetch()
+
+    def fetch(self, force: bool = False):
+        """Fill the tab on first open for each company, in the background."""
+        if self.client is None or not self.cik or getattr(self, "_fthread", None) is not None:
+            return
+        if self._fetched_for == self.cik and not force:
+            return
+        self._fetched_for = self.cik
+        cik = self.cik
+        self.status.setText("Loading insider filings and holders from SEC…")
+        self._fthread = QThread(self)
+        self._fetcher = Fetcher(self.client, list(self.filings), self.ticker)
+        self._fetcher.moveToThread(self._fthread)
+        self._fthread.started.connect(self._fetcher.run)
+        self._fetcher.progress.connect(lambda i, n: self.status.setText(f"Downloading Form 4s: {i + 1} of {n}…"))
+        self._fetcher.done.connect(lambda inst: self._fetched(cik, inst))
+        self._fetcher.done.connect(self._fthread.quit)
+        self._fthread.finished.connect(self._thread_done)
+        self._fthread.start()
+
+    def _thread_done(self):
+        self._fthread = None
+        if self.cik != self._fetched_for:      # company changed while loading
+            self.fetch()
+
+    def _fetched(self, cik, inst):
+        if cik != self.cik:
+            return
+        self.load(cache_only=True)
+        if inst is not None:
+            self._show_institutions(inst)
+        if self.watch_ciks:
+            self.load_watched()
+
+    def wait(self):
+        t = getattr(self, "_fthread", None)
+        if t is not None:
+            t.quit()
+            t.wait(5000)
 
     def load(self, cache_only=True):
         if self.client is None:
@@ -149,7 +220,7 @@ class OwnershipPage(PanelPage):
         n4 = len([f for f in self.filings if f["form"] in O.FORM4])
         msg = f"{len(self.summary['txns'])} transactions from saved Form 4s." if tx else "No Form 4s loaded yet."
         if missing:
-            msg += f" {missing} filings from the last 2 years not downloaded yet: press Load."
+            msg += f" {missing} filings from the last 2 years not downloaded yet."
         if errors:
             msg += f" {len(errors)} couldn't be read."
         self.status.setText(msg + f" ({n4} Form 4s in SEC's recent index.)")
@@ -166,6 +237,9 @@ class OwnershipPage(PanelPage):
             return
         finally:
             QApplication.restoreOverrideCursor()
+        self._show_institutions(d)
+
+    def _show_institutions(self, d):
         sp = d["split"]
         rows = d["top"]
         grid.reset(self.inst, [""] * len(rows), ["Holder", "As of", "% held", "Shares (mm)", "Q/Q change"])
