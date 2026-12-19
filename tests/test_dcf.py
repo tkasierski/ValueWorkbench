@@ -113,3 +113,36 @@ def test_cost_of_debt_from_company(st):
     assert r.capital["kd_source"] == why
     # older saves (no kd_yours) drop the 6% placeholder and use the company's rate
     assert dcf.ModelAssumptions.from_dict({"cost_of_debt": 0.06}).cost_of_debt is None
+
+
+def test_three_stage_fade(st):
+    a = template_assumptions()
+    two = dcf.compute(st, a)
+    assert two.valuation["stages"] == 2
+    a.stages = 3
+    r = dcf.compute(st, a, moat_score=80)
+    act = {d.key: d for d in r.drivers}
+    assert act["fade_years"].active == 20                      # wide moat -> 20 fade years
+    assert act["ronic_end"].active == pytest.approx(r.capital["wacc"])
+    t = r.valuation["three"]
+    assert len(t["rows"]) == 20
+    assert sum(t["pct"].values()) == pytest.approx(1.0)
+    assert r.valuation["value_per_share"] == pytest.approx(t["value_per_share"])
+    assert r.valuation["two_stage_vps"] == pytest.approx(two.valuation["value_per_share"])
+    # stage 1 PV is the same forecast either way
+    assert t["pv1"] == pytest.approx(two.valuation["pv_fcff"])
+    assert dcf.compute(st, a, moat_score=55).valuation["three"]["years"] == 10
+    assert dcf.compute(st, a, moat_score=20).valuation["three"]["years"] == 3
+
+
+def test_three_stage_no_excess_return_equals_straight_to_stage3(st):
+    """If new capital earns WACC throughout the fade, the fade adds no value: same as no fade at all."""
+    a = template_assumptions()
+    a.stages = 3
+    base = dcf.compute(st, a)
+    w, g = base.capital["wacc"], 0.03
+    a.overrides.update(fade_years=0)
+    v0 = dcf.compute(st, a).valuation["three"]["ev"]
+    a.overrides.update(fade_years=15, ronic_start=w, ronic_end=w, fade_growth=g)
+    v15 = dcf.compute(st, a).valuation["three"]["ev"]
+    assert v15 == pytest.approx(v0, rel=1e-9)

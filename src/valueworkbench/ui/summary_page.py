@@ -374,7 +374,8 @@ class SummaryPage(PanelPage):
         res = lambda k: (b.get(k) or {}).get("_result") or {}
         n_comps = len([x for x in self.inp.get("comps") or [] if x.get("per_share")])
         where = {"buffett": "Buffett Style tab: owner earnings in perpetuity (your saved inputs)",
-                 "model": "Model tab: your DCF value per share",
+                 "model": ("Model tab: your three-stage DCF value per share (fade)" if res("model").get("stages") == 3
+                           else "Model tab: your two-stage DCF value per share"),
                  "comps": (f"Comps tab: {n_comps} peer multiples, on the basis and statistic set on the Comps tab"
                            if n_comps else "Comps tab: add peers to get a peer-implied value"),
                  "own": "Your own number, typed here"}

@@ -76,7 +76,7 @@ def mm(v):
 
 
 class ModelPage(PanelPage):
-    page_key = "model"
+    page_key = "model_v2"
     changed = Signal(dict)
 
     def __init__(self):
@@ -87,6 +87,7 @@ class ModelPage(PanelPage):
         self.result: dcf.ModelResult | None = None
         self.beta_hint = None
         self.market_price = None
+        self.moat_score = None
         self._loading = False
 
         # cost of capital
@@ -200,10 +201,56 @@ class ModelPage(PanelPage):
         vl.addStretch()
         p_val = self.add_panel("valuation", "VALUATION", vc, below=p_fc)
 
+        # three-stage fade
+        tc, tl = card()
+        trow = QGridLayout()
+        trow.addWidget(QLabel("Headline value"), 0, 0)
+        self.stages = QComboBox()
+        self.stages.addItem("Two-stage (terminal ROIC forever)", 2)
+        self.stages.addItem("Three-stage (fade, then WACC)", 3)
+        self.stages.setToolTip("Two-stage keeps your terminal ROIC above WACC forever. Three-stage lets the return "
+                               "on new capital fade to its end value over the fade years, then assumes new "
+                               "investment earns exactly WACC (growth adds no value). This choice also feeds Summary.")
+        self.stages.currentIndexChanged.connect(self._stages_edited)
+        trow.addWidget(self.stages, 0, 1)
+        trow.setColumnStretch(1, 1)
+        tl.addLayout(trow)
+        g3 = QGridLayout()
+        self.s_2st, self.s_3st = Stat("Two-stage / share"), Stat("Three-stage / share")
+        self.s_st1, self.s_st2, self.s_st3 = Stat("Stage 1 % of EV"), Stat("Stage 2 % of EV"), Stat("Stage 3 % of EV")
+        for i, w in enumerate([self.s_2st, self.s_3st]):
+            g3.addWidget(w, 0, i)
+        for i, w in enumerate([self.s_st1, self.s_st2, self.s_st3]):
+            g3.addWidget(w, 1, i)
+        tl.addLayout(g3)
+        thint = QLabel("Stage 2 inputs are the four 'Stage 2' rows in DRIVERS (blue Yours column). "
+                       "Fade length is suggested from your moat score. When stages 2 + 3 carry most of the value, "
+                       "the price depends mostly on how long the moat lasts.")
+        thint.setWordWrap(True)
+        thint.setStyleSheet(f"color: {theme.FAINT}; background: transparent;")
+        tl.addWidget(thint)
+        self.fade = QTableWidget()
+        self.fade.setShowGrid(False)
+        self.fade.setAlternatingRowColors(True)
+        self.fade.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.fade.verticalHeader().setDefaultSectionSize(24)
+        self.fade.verticalHeader().setStyleSheet(f"QHeaderView::section {{ color: {theme.TEXT}; background: {theme.PANEL}; "
+                                                 f"border: none; padding: 0px 6px; font-weight: 400; }}")
+        tl.addWidget(self.fade, 1)
+        self.fade_detail = QLabel("")
+        self.fade_detail.setFont(theme.mono_font(9))
+        self.fade_detail.setWordWrap(True)
+        self.fade_detail.setStyleSheet(f"color: {theme.MUTED}; background: transparent;")
+        tl.addWidget(self.fade_detail)
+
         self.versions = VersionsPanel("DCF / sh")
         vwrap, vwl = card()
         vwl.addWidget(self.versions)
-        self.add_panel("versions", "VERSIONS", vwrap, right_of=p_val)
+        p_fade = self.add_panel("fade", "THREE-STAGE  ·  FADE", tc, right_of=p_val)
+        p_ver = self.add_panel("versions", "VERSIONS", vwrap, right_of=p_fade)
+        self.tabifyDockWidget(p_fade, p_ver)
+        p_fade.raise_()
+        self.resizeDocks([p_val, p_fade], [460, 640], Qt.Horizontal)
         self.resizeDocks([p_cc, p_fc], [440, 1100], Qt.Horizontal)
         self.resizeDocks([p_fc, p_val], [520, 360], Qt.Vertical)
         self.finish_layout()
@@ -220,6 +267,11 @@ class ModelPage(PanelPage):
         self.use_hint.setText(f"Use 5y beta vs S&&P 500 ({beta:.2f})" if beta is not None else
                               "Use 5y beta vs S&&P 500 (no price history)")
         self.recompute()
+
+    def set_moat(self, score: float | None):
+        if score != self.moat_score:
+            self.moat_score = score
+            self.recompute(save=self.result is not None)
 
     def set_versions(self, versions):
         self.versions.set_versions(versions)
@@ -239,6 +291,7 @@ class ModelPage(PanelPage):
         self.kd_auto.setChecked(not a.kd_yours)
         self.kd.setEnabled(a.kd_yours)
         self.mtax.setValue(a.marginal_tax * 100)
+        self.stages.setCurrentIndex(1 if a.stages == 3 else 0)
         self._loading = False
 
     def _edited(self, *_):
@@ -254,6 +307,12 @@ class ModelPage(PanelPage):
         self.kd.setEnabled(a.kd_yours)
         a.cost_of_debt = self.kd.value() / 100 if a.kd_yours else None
         a.marginal_tax = self.mtax.value() / 100
+        self.recompute(save=True)
+
+    def _stages_edited(self, *_):
+        if self._loading:
+            return
+        self.a.stages = self.stages.currentData() or 2
         self.recompute(save=True)
 
     def _driver_edited(self, item: QTableWidgetItem):
@@ -293,7 +352,9 @@ class ModelPage(PanelPage):
         if self.result:
             v = self.result.valuation
             d["_result"] = {"value_per_share": v["value_per_share"], "price": v["price"],
-                            "ri_per_share": self.result.ri.get("value_per_share"), "wacc": self.result.capital["wacc"]}
+                            "ri_per_share": self.result.ri.get("value_per_share"), "wacc": self.result.capital["wacc"],
+                            "stages": v.get("stages", 2), "two_stage_vps": v.get("two_stage_vps"),
+                            "three_stage_vps": (v.get("three") or {}).get("value_per_share")}
         return d
 
     def recompute(self, save: bool = False):
@@ -303,7 +364,7 @@ class ModelPage(PanelPage):
         if a.price is None:
             a.price = self.market_price
         try:
-            r = self.result = dcf.compute(self.st, a, beta_hint=self.beta_hint)
+            r = self.result = dcf.compute(self.st, a, beta_hint=self.beta_hint, moat_score=self.moat_score)
         except Exception as exc:  # incomplete history: say so instead of crashing the tab
             self.result = None
             self.notes.setText(f"Can't build the model for this company yet: {exc}")
@@ -410,9 +471,15 @@ class ModelPage(PanelPage):
         self.s_tv.set(f"{v['tv_pct_ev'] * 100:.0f}%" if v["tv_pct_ev"] else "—",
                       theme.AMBER if (v["tv_pct_ev"] or 0) > 0.75 else None)
         self.s_wacc.set(f"{c['wacc'] * 100:.2f}%")
+        three = v.get("stages") == 3
+        self.s_vps.k.setText("DCF value / share (three-stage)" if three else "DCF value / share")
+        self.s_tv.k.setText("Beyond yr 10 % of EV" if three else "Terminal % of EV")
         src = "your price" if self.a.price else "latest market price"
+        beyond = (v["ev"] - v["pv_fcff"]) if three and v.get("ev") is not None else v["pv_tv"]
         self.val_detail.setText(
-            f"PV of FCFF (yrs 1-10)  {mm(v['pv_fcff'])}\nPV of terminal value   {mm(v['pv_tv'])}\n"
+            f"PV of FCFF (yrs 1-10)  {mm(v['pv_fcff'])}\n"
+            + (f"PV beyond yr 10        {mm(beyond)}\n" if three else
+               f"PV of terminal value   {mm(v['pv_tv'])}\n") +
             f"Enterprise value       {mm(v['ev'])}\nLess debt              ({mm(v['debt'])})\n"
             f"Plus cash & ST inv.    {mm(v['cash'])}\nEquity value           {mm(v['equity'])}\n"
             f"Implied EV / LTM rev   {fmt(v['ev_ltm_rev'], 'x')}\nImplied EV / LTM EBIT  {fmt(v['ev_ltm_ebit'], 'x')}\n"
@@ -421,3 +488,45 @@ class ModelPage(PanelPage):
             f"({c['ke'] * 100:.2f}%) on today's book equity; a big gap to the DCF usually means book equity "
             f"is far from the capital the business really uses (goodwill, buybacks).")
         self.notes.setText("\n".join(r.notes))
+        self._render_fade(r, v)
+
+    def _render_fade(self, r: dcf.ModelResult, v: dict):
+        t = v.get("three") or {}
+        pick = v.get("stages", 2)
+        self.s_2st.set(f"${v['two_stage_vps']:,.2f}" if v.get("two_stage_vps") else "—",
+                       theme.ACCENT if pick == 2 else None)
+        self.s_3st.set(f"${t['value_per_share']:,.2f}" if t.get("value_per_share") else "—",
+                       theme.ACCENT if pick == 3 else None)
+        pct = t.get("pct") or {}
+        for i, w in ((1, self.s_st1), (2, self.s_st2), (3, self.s_st3)):
+            x = pct.get(i)
+            w.set(f"{x * 100:.0f}%" if x is not None else "—")
+        rows = t.get("rows") or []
+        spec = [("NOPAT", "nopat", "$"), ("  growth", "growth", "%"), ("Return on new capital", "ronic", "%"),
+                ("Reinvestment", "reinvest", "$"), ("FCFF", "fcff", "$"), ("PV of FCFF", "pv", "$")]
+        self.fade.clear()
+        self.fade.setRowCount(len(spec))
+        self.fade.setColumnCount(len(rows))
+        self.fade.setHorizontalHeaderLabels([x["label"] for x in rows])
+        self.fade.setVerticalHeaderLabels([x[0] for x in spec])
+        for j, row in enumerate(rows):
+            for i, (_, key, kind) in enumerate(spec):
+                val = row.get(key)
+                it = QTableWidgetItem(mm(val) if kind == "$" else fmt(val, kind))
+                it.setFont(self.mono)
+                it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if key == "fcff":
+                    it.setForeground(QBrush(QColor(theme.ACCENT)))
+                self.fade.setItem(i, j, it)
+        theme.fit_columns(self.fade)
+        self.fade.setVisible(bool(rows))
+        if t.get("ev"):
+            self.fade_detail.setText(
+                f"PV stage 1 (yrs 1-10)       {mm(t['pv1'])}\n"
+                f"PV stage 2 ({t['years']} fade yrs)     {mm(t['pv2'])}\n"
+                f"PV stage 3 (NOPAT / WACC)   {mm(t['pv3'])}\n"
+                f"Enterprise value            {mm(t['ev'])}\n"
+                f"Stage 3 uses next year's NOPAT ({mm(t['nopat_next'])}) / WACC: new capital earns its cost, "
+                f"so terminal growth doesn't change it.")
+        else:
+            self.fade_detail.setText("Three-stage value needs a positive WACC.")

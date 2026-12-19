@@ -20,6 +20,14 @@ Forecast, year t = 1..10 from the LTM date:
   terminal     revenue grows at g; reinvestment = NOPAT x g / terminal ROIC
 Discounting at WACC (CAPM cost of equity, after-tax cost of debt, market-value weights).
 
+Three-stage option (Morningstar-style fade), an add-on to the same forecast:
+  stage 1      years 1-10 above, unchanged
+  stage 2      N fade years: NOPAT grows at g2; the return on new capital moves in a straight
+               line from its start to its end value; reinvestment = NOPAT x g2 / that return
+  stage 3      new investment earns exactly WACC, so growth adds no value:
+               value at the end of stage 2 = next year's NOPAT / WACC
+  The fade length suggestion comes from your moat score (wide 20, narrow 10, below narrow 3 years).
+
 Residual income cross-check (same forecast, discounted at the cost of equity):
   net income   NOPAT - after-tax interest on today's debt
   book equity  grows by each year's reinvestment (debt held flat, so equity funds it)
@@ -49,8 +57,25 @@ DRIVERS = {
     "sc_y1_5": ("Sales-to-capital (yrs 1-5)", "x"),
     "sc_y6_10": ("Sales-to-capital (yrs 6-10)", "x"),
     "terminal_growth": ("Terminal growth", "%"),
-    "terminal_roic": ("Terminal ROIC", "%"),
+    "terminal_roic": ("Terminal ROIC (two-stage)", "%"),
+    "fade_years": ("Stage 2: fade length (years)", "yr"),
+    "fade_growth": ("Stage 2: NOPAT growth", "%"),
+    "ronic_start": ("Stage 2: return on new capital, start", "%"),
+    "ronic_end": ("Stage 2: return on new capital, end", "%"),
 }
+MAX_FADE = 30
+STAGE2_KEYS = ("fade_years", "fade_growth", "ronic_start", "ronic_end")
+
+
+def fade_suggestion(moat_score: float | None) -> tuple[int, str]:
+    """Fade length from your moat score (bands as on the Moat tab: 70+ wide, 50+ narrow)."""
+    if moat_score is None:
+        return 10, "moat not scored yet: narrow-moat default (score it on the Moat tab to tie this in)"
+    if moat_score >= 70:
+        return 20, f"your moat score {moat_score:.0f} (wide): 20 years"
+    if moat_score >= 50:
+        return 10, f"your moat score {moat_score:.0f} (narrow): 10 years"
+    return 3, f"your moat score {moat_score:.0f} (below narrow): 3 years"
 CAPITAL = {
     "rfr": ("Risk-free rate (10Y UST)", "%"),
     "erp": ("Equity risk premium", "%"),
@@ -72,6 +97,7 @@ class ModelAssumptions:
     kd_yours: bool = False                # True once you type your own pre-tax cost of debt
     marginal_tax: float = 0.21
     overrides: dict = field(default_factory=dict)   # driver key -> value (blank = suggested)
+    stages: int = 2                       # 2: Gordon terminal value; 3: fade then no-value-added perpetuity
     note: str = ""
 
     def to_dict(self) -> dict:
@@ -185,7 +211,7 @@ def _active(over, sugg):
 
 
 def compute(st: StatementSet, a: ModelAssumptions, beta_hint: float | None = None,
-            years: int = 10) -> ModelResult:
+            years: int = 10, moat_score: float | None = None) -> ModelResult:
     notes: list[str] = []
     hist = _hist(st)
     ltm = next((h for h in hist if h["kind"] == "LTM"), hist[-1])
@@ -319,6 +345,30 @@ def compute(st: StatementSet, a: ModelAssumptions, beta_hint: float | None = Non
     if not ok:
         notes.append("WACC is at or below terminal growth: the terminal value is meaningless.")
 
+    # ----- three-stage (fade) -----
+    yr10 = fc[T - 1]
+    s_fade, why_fade = fade_suggestion(moat_score)
+    s_rs = yr10["roic"] if yr10["roic"] is not None else act["terminal_roic"]
+    spec2 = [("fade_years", s_fade, why_fade),
+             ("fade_growth", yr10["growth"], "your yr-10 revenue growth, so the fade starts where the forecast ends"),
+             ("ronic_start", s_rs, "your yr-10 ROIC on beginning invested capital"),
+             ("ronic_end", wacc, "WACC: by the end of the fade new capital earns its cost, as in stage 3")]
+    for key, sugg, why in spec2:
+        label, kind = DRIVERS[key]
+        ov = o.get(key)
+        act[key] = _active(ov, sugg)
+        drivers.append(Driver(key, label, kind, sugg, ov, act[key], why))
+    val["two_stage_vps"] = vps
+    val["stages"] = 3 if a.stages == 3 else 2
+    three = _three_stage(fc[T - 1], df, act, wacc, a.marginal_tax, g_term, ltm, shares, a.price, pv_fcff, notes)
+    val["three"] = three
+    if val["stages"] == 3 and three.get("value_per_share") is not None:
+        for k in ("ev", "equity", "value_per_share", "upside"):
+            val[k] = three[k]
+        val["tv_pct_ev"] = three["pct_beyond"]
+        val["ev_ltm_rev"] = three["ev"] / ltm["revenue"] if ltm["revenue"] else None
+        val["ev_ltm_ebit"] = three["ev"] / ltm["ebit"] if ltm["ebit"] else None
+
     # ----- residual income cross-check -----
     ri = {"value_per_share": None, "rows": [], "bv0": ltm["equity"], "ke": ke}
     if ltm["equity"] and ltm["equity"] > 0 and ke > g_term:
@@ -341,6 +391,51 @@ def compute(st: StatementSet, a: ModelAssumptions, beta_hint: float | None = Non
     else:
         notes.append("Residual income cross-check needs positive book equity and ke above terminal growth.")
     return ModelResult(drivers, capital, hist, fc, val, ri, notes)
+
+
+def _three_stage(yr10: dict, df10: float, act: dict, wacc: float, mtax: float, g_term: float, ltm: dict,
+                 shares, price, pv1: float, notes: list[str]) -> dict:
+    n = min(max(int(act.get("fade_years") or 0), 0), MAX_FADE)
+    g2 = act.get("fade_growth") or 0.0
+    rs, re_ = act.get("ronic_start"), act.get("ronic_end")
+    if rs is None:
+        rs = wacc
+    if re_ is None:
+        re_ = wacc
+    rows, rev, df, pv2 = [], yr10["revenue"], df10, 0.0
+    nopat = yr10["nopat"]
+    clipped = False
+    for k in range(1, n + 1):
+        rev = rev * (1 + g2)
+        nopat = rev * act["margin_target"] * (1 - mtax)
+        ronic = rs + (re_ - rs) * k / n
+        if ronic <= 0.01:
+            ronic, clipped = 0.01, True
+        reinv = nopat * g2 / ronic
+        fcff = nopat - reinv
+        df = df / (1 + wacc)
+        pv2 += fcff * df
+        rows.append({"label": f"Yr {10 + k}", "revenue": rev, "growth": g2, "nopat": nopat, "ronic": ronic,
+                     "reinvest": reinv, "fcff": fcff, "df": df, "pv": fcff * df})
+    if clipped:
+        notes.append("Stage 2: return on new capital floored at 1% (at or below zero, any growth needs infinite capital).")
+    if n == 0:   # straight to stage 3 from yr 10, at the marginal tax rate and target margin
+        nopat = yr10["revenue"] * act["margin_target"] * (1 - mtax)
+    nopat_next = nopat * (1 + g_term)
+    out = {"years": n, "rows": rows, "pv1": pv1, "pv2": pv2, "nopat_next": nopat_next, "ev": None,
+           "equity": None, "value_per_share": None, "upside": None, "pct_beyond": None}
+    if wacc <= 0:
+        return out
+    tv3 = nopat_next / wacc
+    pv3 = tv3 * df
+    ev = pv1 + pv2 + pv3
+    equity = ev - ltm["debt"] + ltm["cash"]
+    vps = equity / shares if shares else None
+    out.update(tv3=tv3, pv3=pv3, ev=ev, equity=equity, value_per_share=vps,
+               upside=(vps / price - 1) if vps and price else None,
+               pct={1: pv1 / ev, 2: pv2 / ev, 3: pv3 / ev} if ev else None,
+               pct_beyond=(pv2 + pv3) / ev if ev else None)
+    return out
 
 
 def _add_years(d: date, n: int) -> date:

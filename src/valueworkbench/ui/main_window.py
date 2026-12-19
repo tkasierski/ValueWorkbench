@@ -1104,6 +1104,7 @@ class MainWindow(QMainWindow):
         if self.data:
             self.store.save_assumptions(self.data.cik, "moat", body)
             self._refresh_versions("moat")
+            self.model.set_moat((body.get("_result") or {}).get("value_per_share"))
 
     def _moat_others(self) -> list[float]:
         out = []
@@ -1188,6 +1189,7 @@ class MainWindow(QMainWindow):
         self.overview.set_buffett(self.buffett.result)
         self.buffett.set_versions(self.store.versions(self.data.cik, "buffett"))
         self.segments.set_data(self.data.segments, self.data.statements)
+        self.model.moat_score = ((self.store.load_assumptions(self.data.cik, "moat") or {}).get("_result") or {}).get("value_per_share")
         self.model.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "model"))
         self.model.set_versions(self.store.versions(self.data.cik, "model"))
         self._md = None

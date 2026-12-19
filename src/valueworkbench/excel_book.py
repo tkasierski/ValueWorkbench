@@ -392,10 +392,70 @@ def _model(wb, fin: Fin, a, res, marginal_tax):
     ws.cell(row=v + 8, column=2).font = BOLD
     vps = res.valuation.get("value_per_share")
     if vps:
-        ws.cell(row=v + len(val) + 2, column=1, value=f"App showed ${vps:,.2f} per share at export.").font = NOTE
+        stg = res.valuation.get("stages", 2)
+        ws.cell(row=v + len(val) + 2, column=1,
+                value=f"App showed ${vps:,.2f} per share at export ({'three' if stg == 3 else 'two'}-stage).").font = NOTE
+    _three_stage_block(ws, v + len(val) + 4, N, R, act, mt, mtax, gT, v)
     ws.column_dimensions["A"].width = 40
-    for j in range(2, 14):
+    for j in range(2, 33):
         ws.column_dimensions[L(j)].width = 11
+
+
+def _three_stage_block(ws, r, N, R, act, mt, mtax, gT, v):
+    """Stage 2 fade (up to 30 columns, live: years past your fade length switch off) + stage 3."""
+    from .analysis.dcf import MAX_FADE
+    Y10 = L(12)
+    ws.cell(row=r, column=1, value="THREE-STAGE (FADE)").font = BOLD
+    ws.cell(row=r, column=3, value="Stage 3: new capital earns WACC, so its value is next year's NOPAT / WACC.").font = NOTE
+    ins = [("Fade length (years, 0-30)", int(act.get("fade_years") or 0), "0"),
+           ("Stage 2 NOPAT growth", act.get("fade_growth"), PCT),
+           ("Return on new capital, start", act.get("ronic_start"), PCT),
+           ("Return on new capital, end", act.get("ronic_end"), PCT)]
+    K = {}
+    for lab_, val_, fmt in ins:
+        r += 1
+        ws.cell(row=r, column=1, value=lab_)
+        _input(ws.cell(row=r, column=2), val_, fmt)
+        K[lab_] = f"$B${r}"
+    n, g2 = K["Fade length (years, 0-30)"], K["Stage 2 NOPAT growth"]
+    rs, re_ = K["Return on new capital, start"], K["Return on new capital, end"]
+    top = r + 2
+    _head(ws, top, ["Fade year", ""] + list(range(1, MAX_FADE + 1)))
+    names = ["In the fade (1 = yes)", "Revenue", "NOPAT", "Return on new capital", "Reinvestment", "FCFF",
+             "Discount factor", "PV of FCFF"]
+    S = {nm: top + 1 + i for i, nm in enumerate(names)}
+    for nm, rr in S.items():
+        ws.cell(row=rr, column=1, value=nm)
+    for k in range(1, MAX_FADE + 1):
+        c_ = L(2 + k)
+        prev = f"{Y10}{R['Revenue']}" if k == 1 else f"{L(1 + k)}{S['Revenue']}"
+        on = f"{c_}{S['In the fade (1 = yes)']}"
+        _f(ws[on], f"=IF({k}<={n},1,0)", "0")
+        _f(ws[f"{c_}{S['Revenue']}"], f"={prev}*(1+{g2}*{on})", MM)
+        _f(ws[f"{c_}{S['NOPAT']}"], f"={c_}{S['Revenue']}*{mt}*(1-{mtax})", MM)
+        _f(ws[f"{c_}{S['Return on new capital']}"], f"=MAX({rs}+({re_}-{rs})*{k}/MAX({n},1),0.01)", PCT)
+        _f(ws[f"{c_}{S['Reinvestment']}"], f"={c_}{S['NOPAT']}*{g2}/{c_}{S['Return on new capital']}*{on}", MM)
+        _f(ws[f"{c_}{S['FCFF']}"], f"=({c_}{S['NOPAT']}-{c_}{S['Reinvestment']})*{on}", MM)
+        _f(ws[f"{c_}{S['Discount factor']}"], f"={Y10}{R['Discount factor']}/(1+{N['WACC']})^{k}", "0.0000")
+        _f(ws[f"{c_}{S['PV of FCFF']}"], f"={c_}{S['FCFF']}*{c_}{S['Discount factor']}", MM)
+    last = L(2 + MAX_FADE)
+    b = S["PV of FCFF"] + 2
+    rows = [("PV stage 1 (yrs 1-10)", f"=B{v + 1}", MM),
+            ("PV stage 2 (fade)", f"=SUM(C{S['PV of FCFF']}:{last}{S['PV of FCFF']})", MM),
+            ("NOPAT, first year of stage 3", f"={last}{S['NOPAT']}*(1+{gT})", MM),
+            ("Stage 3 value (NOPAT / WACC)", f"=B{b + 3}/{N['WACC']}", MM),
+            ("PV stage 3", f"=B{b + 4}*{Y10}{R['Discount factor']}/(1+{N['WACC']})^{n}", MM),
+            ("Enterprise value (three-stage)", f"=B{b + 1}+B{b + 2}+B{b + 5}", MM),
+            ("Equity value", f"=B{b + 6}-{N['LTM debt ($mm)']}+{N['LTM cash & ST investments ($mm)']}", MM),
+            ("Three-stage value per share", f"=IFERROR(B{b + 7}/{N['Diluted shares (mm)']},\"\")", USD),
+            ("Stage 1 % of EV", f"=IFERROR(B{b + 1}/B{b + 6},\"\")", PCT),
+            ("Stage 2 % of EV", f"=IFERROR(B{b + 2}/B{b + 6},\"\")", PCT),
+            ("Stage 3 % of EV", f"=IFERROR(B{b + 5}/B{b + 6},\"\")", PCT)]
+    for i, (lab_, formula, fmt) in enumerate(rows):
+        ws.cell(row=b + 1 + i, column=1, value=lab_)
+        _f(ws.cell(row=b + 1 + i, column=2), formula, fmt)
+    ws.cell(row=b + 8, column=1).font = BOLD
+    ws.cell(row=b + 8, column=2).font = BOLD
 
 
 # ---------------------------------------------------------------- Ratios
