@@ -55,9 +55,7 @@ def grid_driver(key: str, t: int, act: dict) -> str | None:
     if key == "growth" and str(act.get("method") or "growth").lower() != "tam":
         return "growth_y1" if t == 1 else "growth_y2_5" if t <= 5 else None
     if key == "margin":
-        if t == 1:
-            return "margin_y1"
-        return "margin_target" if t >= int(act.get("margin_year") or 10) else None
+        return f"margin@{t}"     # that year only (the ramp itself is set in DRIVERS)
     if key == "tax_rate":
         return "tax_y1_5" if t <= 5 else None
     if key == "sc":
@@ -173,7 +171,7 @@ class ModelPage(PanelPage):
         self.grid.itemChanged.connect(self._grid_edited)
         fhint = QLabel("Blue cells are inputs: click one and type (10 = 10%), then Enter. Each sets a driver "
                        "(hover to see which); your value shows in DRIVERS > Yours and everything recalculates. "
-                       "Clear a cell to go back to the suggestion.")
+                       "Operating margin cells set that year only. Clear a cell to go back to the suggestion.")
         fhint.setWordWrap(True)
         fhint.setStyleSheet(f"color: {theme.BLUE}; background: transparent;")
         fl.addWidget(fhint)
@@ -337,6 +335,19 @@ class ModelPage(PanelPage):
         if not meta:
             return
         key, kind = meta
+        if key.startswith("margin@"):
+            t = key.split("@")[1]
+            store = self.a.margin_by_year
+            try:
+                v = parse(item.text(), kind)
+            except ValueError:
+                v = store.get(t)
+            if v is None:
+                store.pop(t, None)
+            else:
+                store[t] = v
+            self.recompute(save=True)
+            return
         try:
             v = parse(item.text(), kind)
         except ValueError:
@@ -449,9 +460,17 @@ class ModelPage(PanelPage):
                     it.setData(Qt.UserRole, (drv, kind))
                     it.setForeground(QBrush(QColor(theme.BLUE)))
                     it.setBackground(QBrush(QColor(INPUT_BG)))
-                    it.setToolTip(f"Type to set: {dcf.DRIVERS[drv][0]}"
-                                  + ("  (yours)" if drv in self.a.overrides else "  (suggested now)"))
-                    if drv in self.a.overrides:
+                    if drv.startswith("margin@"):
+                        mine = drv.split("@")[1] in (self.a.margin_by_year or {})
+                        it.setToolTip(f"Your operating margin for {colrow['label']} only (other years don't move). "
+                                      "Clear it to go back to the ramp from DRIVERS." if mine else
+                                      f"Type to set {colrow['label']}'s margin only. The ramp (yr 1 margin to target "
+                                      "by the year you choose) is set in DRIVERS.")
+                    else:
+                        mine = drv in self.a.overrides
+                        it.setToolTip(f"Type to set: {dcf.DRIVERS[drv][0]}"
+                                      + ("  (yours)" if mine else "  (suggested now)"))
+                    if mine:
                         f = it.font()
                         f.setBold(True)
                         it.setFont(f)

@@ -334,7 +334,7 @@ def _model(wb, fin: Fin, a, res, marginal_tax):
     top = r + 3
     years = [f"Yr {t}" for t in range(1, 11)] + ["Terminal"]
     _head(ws, top, ["$mm", "LTM"] + years)
-    rows = ["Revenue", "Growth", "Operating margin", "Operating income (EBIT)", "Tax rate", "NOPAT",
+    rows = ["Revenue", "Growth", "Operating margin, your year (blank = ramp)", "Operating margin", "Operating income (EBIT)", "Tax rate", "NOPAT",
             "Sales-to-capital", "Reinvestment", "FCFF", "Invested capital", "ROIC (on beginning IC)",
             "Discount factor", "PV of FCFF"]
     R = {name: top + 1 + i for i, name in enumerate(rows)}
@@ -351,7 +351,10 @@ def _model(wb, fin: Fin, a, res, marginal_tax):
         g = g1 if t == 1 else g25 if t <= 5 else f"{g25}-({g25}-{gT})*{t - 5}/5"
         _f(ws[f"{c_}{R['Growth']}"], f"={g}", PCT)
         _f(ws[f"{c_}{R['Revenue']}"], f"={p_}{R['Revenue']}*(1+{c_}{R['Growth']})", MM)
-        _f(ws[f"{c_}{R['Operating margin']}"], f"=IF({t}>={my},{mt},{m1}+({mt}-{m1})*({t}-1)/MAX({my}-1,1))", PCT)
+        yours = f"{c_}{R['Operating margin, your year (blank = ramp)']}"
+        _input(ws[yours], (a.margin_by_year or {}).get(str(t)), PCT)
+        _f(ws[f"{c_}{R['Operating margin']}"],
+           f"=IF({yours}<>\"\",{yours},IF({t}>={my},{mt},{m1}+({mt}-{m1})*({t}-1)/MAX({my}-1,1)))", PCT)
         _f(ws[f"{c_}{R['Operating income (EBIT)']}"], f"={c_}{R['Revenue']}*{c_}{R['Operating margin']}", MM)
         _f(ws[f"{c_}{R['Tax rate']}"], f"={t15}" if t <= 5 else f"={t15}+({mtax}-{t15})*{t - 5}/5", PCT)
         _f(ws[f"{c_}{R['NOPAT']}"], f"={c_}{R['Operating income (EBIT)']}*(1-{c_}{R['Tax rate']})", MM)

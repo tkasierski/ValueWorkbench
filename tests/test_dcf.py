@@ -146,3 +146,14 @@ def test_three_stage_no_excess_return_equals_straight_to_stage3(st):
     a.overrides.update(fade_years=15, ronic_start=w, ronic_end=w, fade_growth=g)
     v15 = dcf.compute(st, a).valuation["three"]["ev"]
     assert v15 == pytest.approx(v0, rel=1e-9)
+
+
+def test_margin_for_one_year_only(st):
+    a = template_assumptions()
+    base = dcf.compute(st, a).forecast
+    a.margin_by_year = {"3": 0.25}
+    r = dcf.compute(st, a).forecast
+    assert r[2]["margin"] == pytest.approx(0.25)
+    for i in (0, 1, 3, 4, 5, 9):
+        assert r[i]["margin"] == pytest.approx(base[i]["margin"])
+    assert dcf.ModelAssumptions.from_dict(a.to_dict()).margin_by_year == {"3": 0.25}

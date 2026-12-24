@@ -10,7 +10,9 @@ exactly which data a number came from.
 from __future__ import annotations
 
 import hashlib
+import html as htmlmod
 import json
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -153,3 +155,83 @@ class EdgarClient:
                         "url": f"{folder}/{doc}" if doc else f"{folder}/", "index": f"{folder}/{accn}-index.htm"})
         path.write_text(json.dumps(out), encoding="utf-8")
         return out
+
+    def adr_info(self, cik: str | int, max_age_days: float = 90, max_bytes: int = 4_000_000) -> dict:
+        """ADR ratio from the cover page of the latest 20-F / 40-F (cached). {"ratio": None} when the filer has
+        no ADRs or the cover doesn't say. Reads only the start of the document (the cover)."""
+        cik = normalize_cik(cik)
+        path = self.cache_dir / f"CIK{cik}.adr.json"
+        if path.exists() and (time.time() - path.stat().st_mtime) < max_age_days * 86400:
+            return json.loads(path.read_text(encoding="utf-8"))
+        out: dict = {"ratio": None}
+        annual = [f for f in self.filings(cik) if str(f.get("form", "")).split("/")[0] in ("20-F", "40-F")
+                  and f.get("doc")]
+        if annual:
+            f = annual[0]
+            out.update(form=f["form"], filed=f["filed"], url=f["url"])
+            hit = None
+            try:
+                wait = 0.2 - (time.monotonic() - self._last_call)
+                if wait > 0:
+                    time.sleep(wait)
+                with self.session.get(f["url"], headers={"User-Agent": self.user_agent}, timeout=60, stream=True) as r:
+                    self._last_call = time.monotonic()
+                    r.raise_for_status()
+                    buf = b""
+                    for chunk in r.iter_content(256_000):
+                        buf += chunk
+                        hit = parse_adr_cover(buf.decode("utf-8", "ignore")) if b"epositary" in buf else None
+                        if hit or len(buf) >= max_bytes:
+                            break
+                if hit:
+                    out.update(hit)
+            except Exception as e:  # noqa: BLE001 - a missing ratio is flagged, not fatal
+                out["error"] = str(e)
+                return out           # don't cache a failed read
+        path.write_text(json.dumps(out), encoding="utf-8")
+        return out
+
+
+# ----- ADRs (20-F / 40-F filers) -----
+
+_NUM_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+              "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20, "twenty-five": 25, "thirty": 30,
+              "forty": 40, "fifty": 50, "hundred": 100, "one hundred": 100}
+_FRACTIONS = {"half": 2, "third": 3, "quarter": 4, "fourth": 4, "fifth": 5, "sixth": 6, "eighth": 8, "tenth": 10,
+              "twentieth": 20, "fiftieth": 50, "hundredth": 100}
+_ADS = re.compile(r"American\s+Depositary\s+Shares?\s*,?\s*(?:\(\s*\w+\s*\)\s*,?\s*)?each\s+representing\s+"
+                  r"(?P<qty>[\w\-\s.]+?)\s+(?:of\s+(?:one|an?)\s+)?(?:ordinary|common|class\s+\w+\s+ordinary|"
+                  r"class\s+\w+\s+common)?\s*shares?\b", re.I)
+
+
+def _qty(text: str) -> float | None:
+    """'five' -> 5, '5' -> 5, 'one-fifth' -> 0.2, 'one half' -> 0.5."""
+    q = re.sub(r"\s+", " ", text.strip().lower())
+    try:
+        return float(q.replace(",", ""))
+    except ValueError:
+        pass
+    if q in _NUM_WORDS:
+        return float(_NUM_WORDS[q])
+    m = re.match(r"(one|two|three|a)[\s-](\w+?)s?$", q)
+    if m and m.group(2) in _FRACTIONS:
+        n = 1 if m.group(1) in ("one", "a") else _NUM_WORDS[m.group(1)]
+        return n / _FRACTIONS[m.group(2)]
+    return None
+
+
+def parse_adr_cover(text: str) -> dict | None:
+    """Ordinary shares per ADR from a 20-F cover ("American Depositary Shares, each representing five
+    ordinary shares ... RTO New York Stock Exchange"). {"ratio", "symbol", "text"} or None."""
+    plain = htmlmod.unescape(re.sub(r"<[^>]+>", " ", text)).replace("\u200b", " ")
+    plain = re.sub(r"\s+", " ", plain)
+    m = _ADS.search(plain)
+    if not m:
+        return None
+    ratio = _qty(m.group("qty"))
+    if ratio is None or ratio <= 0:
+        return None
+    tail = plain[m.end():m.end() + 160]
+    sym = re.search(r"\b([A-Z][A-Z.\-]{0,6})\s+(?:The\s+)?(?:New York Stock Exchange|NYSE|Nasdaq|NASDAQ)", tail)
+    return {"ratio": ratio, "symbol": sym.group(1) if sym else None,
+            "text": plain[m.start():m.end() + 60].strip()}

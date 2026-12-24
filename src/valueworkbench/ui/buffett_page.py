@@ -198,8 +198,11 @@ class BuffettPage(PanelPage):
         self.s_oe.setStyleSheet(f"color: {theme.MUTED}; background: transparent;")
         self.s_oe.setWordWrap(True)
         vl.addWidget(self.s_oe)
-        self.oe_hist = QTableWidget(4, 3)
-        self.oe_hist.setHorizontalHeaderLabels(["Owner earnings", "Avg $mm", "CAGR"])
+        self.oe_hist = QTableWidget(4, 4)
+        self.oe_hist.setHorizontalHeaderLabels(["Owner earnings", "Avg $mm", "CAGR", "Smoothed CAGR"])
+        self.oe_hist.horizontalHeaderItem(2).setToolTip("First to last fiscal year in the window (n-1 years of growth)")
+        self.oe_hist.horizontalHeaderItem(3).setToolTip("3-year average at each end, so one lumpy year doesn't drive it "
+                                                        "(n-3 years apart). Blank if either average is zero or negative.")
         self._table_style(self.oe_hist)
         self.oe_hist.verticalHeader().setVisible(False)
         vl.addWidget(self.oe_hist)
@@ -456,12 +459,21 @@ class BuffettPage(PanelPage):
         self.s_oe.setText(f"Owner earnings in the perpetuity {mm(r.normalized_oe)}mm "
                           f"({basis.get(self.a.oe_basis, w)}) · "
                           f"{(r.shares or 0) / 1e6:,.1f}mm diluted shares · avg asset intensity {pct(r.avg_intensity)}. "
-                          f"PVGO above 70% of price is your automatic no-go.")
+                          f"PVGO above 70% of price is your automatic no-go."
+                          + "".join(f"\nOwner earnings CAGR, last {n} FY: "
+                                    f"{pct(h.get('cagr')) if h.get('cagr') is not None else 'n/m'}"
+                                    f" (smoothed {pct(h.get('cagr_smooth')) if h.get('cagr_smooth') is not None else 'n/m'})"
+                                    for n, h in ((n, r.oe_history.get(n)) for n in (5, 10)) if h))
         for i, n in enumerate((3, 5, 7, 10)):
             h = r.oe_history.get(n) or {}
-            for c, text in enumerate([f"Last {n}" + (f" ({h['n']} with data)" if h and h["n"] < n else ""),
-                                      mm(h.get("avg")), pct(h.get("cagr"))]):
+            for c, text in enumerate([f"Last {n} FY" + (f" ({h['n']} with data)" if h and h["n"] < n else ""),
+                                      mm(h.get("avg")), pct(h.get("cagr")) if h.get("cagr") is not None else
+                                      ("n/m" if h else ""), pct(h.get("cagr_smooth"))]):
                 it = QTableWidgetItem(text)
+                if c == 2 and h and h.get("cagr") is None:
+                    it.setToolTip(f"No CAGR: {h.get('why')}")
+                elif c == 0 and not h:
+                    it.setToolTip(f"Needs {n} fiscal years")
                 if c:
                     it.setFont(self.mono)
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)

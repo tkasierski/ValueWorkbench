@@ -68,6 +68,8 @@ def stylesheet() -> str:
     #GroupsRow {{ background: {BG}; }}
     #TabsRow {{ background: {BG}; border-bottom: 1px solid {BORDER}; }}
     #HeaderPrice {{ color: {TEXT}; font-weight: 600; }}
+    QPushButton#SaveAll {{ color: {ACCENT}; border: 1px solid {BORDER}; background: transparent; padding: 4px 10px; }}
+    QPushButton#SaveAll:hover {{ border-color: {ACCENT}; }}
     QPushButton#SaveName {{ color: {AMBER}; border: 1px solid {AMBER}; background: transparent; padding: 4px 10px; }}
     QPushButton#SaveName[saved="true"] {{ color: {BG}; background: {AMBER}; }}
     QPushButton#SaveName:disabled {{ color: {FAINT}; border-color: {BORDER}; }}
@@ -104,6 +106,7 @@ def stylesheet() -> str:
     QPushButton#Primary {{ background: {ACCENT}; color: #04140b; border: none; font-weight: 700; }}
 
     QLineEdit, QSpinBox, QComboBox {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 6px; padding: 5px 8px; }}
+    QTableWidget QSpinBox, QTableWidget QDoubleSpinBox, QTableWidget QComboBox, QTableWidget QLineEdit {{ padding: 0px 4px; border-radius: 4px; }}
     QCheckBox::indicator {{ width: 14px; height: 14px; border: 1px solid {BORDER}; border-radius: 3px; background: {BG}; }}
     QCheckBox::indicator:checked {{ background: {ACCENT}; }}
     QStatusBar {{ background: {PANEL}; color: {FAINT}; border-top: 1px solid {BORDER}; }}

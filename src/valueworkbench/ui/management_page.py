@@ -380,6 +380,8 @@ class ManagementPage(PanelPage):
             sp.setRange(0, 100)
             sp.setValue(w)
             sp.setToolTip("Your weight for this pillar (relative; they needn't add to 100)")
+            sp.setStyleSheet("QSpinBox { padding: 0px 4px; border-radius: 4px; }")
+            sp.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             sp.valueChanged.connect(self._edited)
             self.weight_spins[p] = sp
         self.sc_low = grid.note("", theme.AMBER)
@@ -409,6 +411,7 @@ class ManagementPage(PanelPage):
             self.sc_table.verticalHeader().hide()
             for i, (p, _l, _w) in enumerate(G.PILLARS):
                 self.sc_table.setCellWidget(i, 1, self.weight_spins[p])
+                self.sc_table.setRowHeight(i, max(30, self.weight_spins[p].sizeHint().height() + 4))
             self._summary_built = True
         low_p = {G.PILLAR_OF[k] for k in s["low_conf"]}
         for i, (p, _l, _w) in enumerate(G.PILLARS):

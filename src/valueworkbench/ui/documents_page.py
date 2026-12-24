@@ -75,6 +75,13 @@ class DocumentsPage(PanelPage):
         self.f_table.itemSelectionChanged.connect(self._filing_selected)
         self.f_table.cellDoubleClicked.connect(lambda r, c: _open(self.shown[r]["url"]) if r < len(self.shown) else None)
         fl.addWidget(self.f_table, 1)
+        frow = QHBoxLayout()
+        fb = QPushButton("Open filing")
+        fb.setToolTip("Open the selected filing on sec.gov")
+        fb.clicked.connect(self._open_filing)
+        frow.addWidget(fb)
+        frow.addStretch()
+        fl.addLayout(frow)
         fl.addWidget(grid.note("From SEC's filing index (about the last 1,000 filings). Double-click to open on "
                                "sec.gov; select one to see its exhibits."))
         p_f = self.add_panel("filings", "SEC FILINGS", fc, Qt.LeftDockWidgetArea)
@@ -91,7 +98,8 @@ class DocumentsPage(PanelPage):
         b.clicked.connect(self._save_selected)
         row.addWidget(b)
         b2 = QPushButton("Open")
-        b2.clicked.connect(lambda: [_open(self.exh[r]["url"]) for r in self._rows(self.e_table) if r < len(self.exh)])
+        b2.setToolTip("Open the selected document(s); with none selected, opens the selected filing")
+        b2.clicked.connect(self._open_exhibits)
         row.addWidget(b2)
         row.addStretch()
         el.addLayout(row)
@@ -201,6 +209,23 @@ class DocumentsPage(PanelPage):
                                         (x["name"], None), ("✓" if have else "", theme.ACCENT)]):
                 self.e_table.setItem(i, j, grid.item(t, color=c, right=False, tip=x["url"]))
         theme.fit_columns(self.e_table)
+
+    def _open_filing(self):
+        rows = [r for r in self._rows(self.f_table) if r < len(self.shown)]
+        if not rows and self.f_table.currentRow() >= 0:
+            rows = [self.f_table.currentRow()]
+        for r in rows[:5]:
+            _open(self.shown[r]["url"])
+
+    def _open_exhibits(self):
+        rows = [r for r in self._rows(self.e_table) if r < len(self.exh)]
+        if not rows and self.e_table.currentRow() >= 0 and self.e_table.currentRow() < len(self.exh):
+            rows = [self.e_table.currentRow()]
+        if rows:
+            for r in rows[:5]:
+                _open(self.exh[r]["url"])
+        else:
+            self._open_filing()
 
     def _save_selected(self):
         if self.sec is None or self.current is None:

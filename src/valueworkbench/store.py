@@ -308,6 +308,12 @@ class Store:
                               (cik, analysis)).fetchone()
         return json.loads(row[0]) if row else None
 
+    def saved_analyses(self, cik: str) -> dict[str, str]:
+        """Each analysis saved for this company -> when its latest save happened (UTC ISO)."""
+        rows = self.db.execute("SELECT analysis, MAX(created_at) FROM assumptions WHERE cik=? AND analysis NOT LIKE "
+                               "'%:version' GROUP BY analysis", (cik,)).fetchall()
+        return {a: t for a, t in rows}
+
     def companies(self) -> list[tuple[str, str, str, str]]:
         """Every company you've opened: (cik, ticker, name, last opened), most recent first."""
         return self.db.execute("SELECT cik, ticker, name, updated_at FROM companies ORDER BY updated_at DESC").fetchall()

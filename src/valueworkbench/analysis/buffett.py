@@ -206,7 +206,16 @@ def compute(st: StatementSet, a: BuffettAssumptions) -> BuffettResult:
             got = [v for v in span if v is not None]
             first, last_v = span[0], span[-1]
             cagr = ((last_v / first) ** (1 / (n - 1)) - 1) if (first and last_v and first > 0 and last_v > 0) else None
-            oe_hist[n] = {"avg": sum(got) / len(got) if got else None, "cagr": cagr, "n": len(got)}
+            sm = None   # smoothed: 3-year average at each end (lumpy owner earnings), centres n-3 years apart
+            if n >= 5:
+                a3, b3 = span[:3], span[-3:]
+                if all(v is not None for v in a3 + b3):
+                    fa, lb = sum(a3) / 3, sum(b3) / 3
+                    sm = (lb / fa) ** (1 / (n - 3)) - 1 if fa > 0 and lb > 0 else None
+            why = "" if cagr is not None else ("start or end year is zero or negative" if first is not None and
+                                               last_v is not None else "a year is missing")
+            oe_hist[n] = {"avg": sum(got) / len(got) if got else None, "cagr": cagr, "cagr_smooth": sm,
+                          "n": len(got), "why": why}
     window = [r for r in rows[-a.window:] if r.owner_earnings is not None]
     norm = sum(r.owner_earnings for r in window) / len(window) if window else None
     if a.oe_basis == "average" and len(window) < a.window:

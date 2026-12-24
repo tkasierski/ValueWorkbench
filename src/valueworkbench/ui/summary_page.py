@@ -551,6 +551,11 @@ class SummaryPage(PanelPage):
                 bits.append(f"materiality {w['materiality'] * 100:.1f}% of EPS")
             head = ", ".join(bits) or "Set up"
             det = []
+            from ..analysis.where_to_care import gate_summary
+            if w.get("gate"):
+                det.append(esc(gate_summary(w["gate"])))
+                if w["gate"].get("too_hard"):
+                    head = "TOO HARD (your call). " + head
             if wr.get("pre_tax_threshold"):
                 det.append(f"A line moves the needle at ${wr['pre_tax_threshold'] / 1e6:,.1f}M pre-tax")
             if (w.get("note") or "").strip():

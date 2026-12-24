@@ -10,7 +10,7 @@ from .edgar import facts as factmod
 from .edgar.client import EdgarClient
 from .edgar.checks import Check, run_checks
 from .edgar.mapping import map_rows
-from .edgar.statements import StatementSet, build
+from .edgar.statements import StatementSet, build, detect_basis
 from .store import Store
 
 
@@ -30,6 +30,8 @@ class CompanyData:
     segments: pd.DataFrame | None = None    # segment / product / geography facts from 10-Ks
     profile: dict | None = None             # SEC submissions profile: sic, sicDescription, ...
     filings: list | None = None             # recent filings index (form, filed, items, url), newest first
+    adr_ratio: float | None = None          # ordinary shares per ADR (20-F filers whose ticker is the ADR)
+    adr_info: dict | None = None            # what the 20-F cover said (ratio, symbol, text, url)
 
 
 def apply_overrides(statements: StatementSet, overrides: dict) -> None:
@@ -60,7 +62,9 @@ def rebuild(data: "CompanyData", settings: Settings, store: Store) -> None:
     rows = store.filing_rows(data.cik)
     data.filed = map_rows(rows, store.tag_map(data.cik)) if not rows.empty else None
     data.statements = build(data.facts, data.cik, data.name, years=settings.history_years,
-                            include_leases_in_debt=settings.include_operating_leases_in_debt, filed=data.filed)
+                            include_leases_in_debt=settings.include_operating_leases_in_debt, filed=data.filed,
+                            adr_ratio=data.adr_ratio)
+    adr_notes(data.statements, data.ticker, data.adr_ratio, data.adr_info)
     apply_overrides(data.statements, store.current_overrides(data.cik))
     data.unmapped = unmapped_rows(data.filed) if data.filed is not None else None
     data.checks = run_checks(data.statements, data.unmapped, data.filed)
@@ -89,6 +93,7 @@ def load_company(ticker_or_cik: str, settings: Settings, store: Store, refresh: 
         store.save_filing_rows(cik, new_rows)
     data = CompanyData(cik, ticker, name, raw.fetched_at, raw.from_cache, facts, None,
                        factmod.tag_labels(raw.payload))
+    data.adr_ratio, data.adr_info = adr_ratio(client, cik, ticker, facts)
     rebuild(data, settings, store)
     data.segments = store.segment_rows(cik)
     try:
@@ -97,6 +102,45 @@ def load_company(ticker_or_cik: str, settings: Settings, store: Store, refresh: 
     except Exception:
         data.profile = data.profile or None
     return data
+
+
+def adr_ratio(client, cik: str, ticker: str, facts: pd.DataFrame) -> tuple[float | None, dict | None]:
+    """(ordinary shares per ADR to put share figures on, what the 20-F cover said) for 20-F / 40-F filers.
+
+    Yahoo quotes an ADR's price per ADR (RTO = 5 Rentokil ordinary shares) while the filings count
+    ordinary shares, so price x shares would be 5x the market cap. The ratio is read from the latest
+    20-F / 40-F cover and applied only when the ticker is the ADR's own symbol there (an OTC line of the
+    ordinary shares, RKLIF, is priced per share). US filers: (None, None), nothing is read."""
+    if not detect_basis(facts).foreign:
+        return None, None
+    fn = getattr(client, "adr_info", None)
+    if fn is None:
+        return None, None
+    try:
+        info = fn(cik) or {}
+    except Exception as e:  # noqa: BLE001 - flagged on the statements instead
+        info = {"ratio": None, "error": str(e)}
+    r, sym = info.get("ratio"), (info.get("symbol") or "").upper()
+    if r and (not sym or not ticker or sym == ticker.upper()):
+        return float(r), info
+    return None, info
+
+
+def adr_notes(st: StatementSet, ticker: str, ratio: float | None, info: dict | None) -> None:
+    """Say on the statements how share figures relate to the price (20-F / 40-F filers only)."""
+    if st is None or st.annual_form == "10-K" or ratio:
+        return
+    info = info or {}
+    if info.get("ratio") and info.get("symbol"):
+        st.basis_notes.append(f"{ticker} is not the ADR on the {info.get('form', '20-F')} cover ({info['symbol']}, "
+                              f"1 ADR = {info['ratio']:g} shares): figures are per ordinary share, as filed.")
+    elif info.get("error"):
+        st.basis_notes.append("Couldn't read the ADR ratio from the 20-F cover (" + str(info["error"])[:80] +
+                              "): share figures are per ordinary share as filed. If the price is an ADR's, "
+                              "market cap and price multiples are off by the ADR ratio.")
+    else:
+        st.basis_notes.append("No ADR ratio on the annual report's cover: share figures are per ordinary share as "
+                              "filed (right when the shares trade directly, as most 40-F filers' do).")
 
 
 @dataclass
@@ -111,17 +155,20 @@ class Peer:
 
 def load_peer(ticker: str, settings: Settings, client: EdgarClient | None = None, with_market: bool = True) -> Peer:
     """A guideline company: SEC companyfacts + Yahoo price, NOT saved to your NAMES list.
-    Companies that file in IFRS (20-F/40-F filers) have no us-gaap facts and come back empty."""
+    20-F / 40-F filers (IFRS or US GAAP) load from their own taxonomy and currency; the statements say so
+    (accounting, currency, basis_notes) and ADR tickers are put on a per-ADR share basis."""
     t = ticker.strip().upper()
     try:
         client = client or EdgarClient(settings.sec_user_agent)
         cik, t2, name = client.lookup(t)
         raw = client.company_facts(cik)
         facts = factmod.flatten(raw.payload)
+        ratio, info = adr_ratio(client, cik, t2 or t, facts)
         st = build(facts, cik, name or raw.payload.get("entityName", ""), years=settings.history_years,
-                   include_leases_in_debt=settings.include_operating_leases_in_debt)
+                   include_leases_in_debt=settings.include_operating_leases_in_debt, adr_ratio=ratio)
+        adr_notes(st, t2 or t, ratio, info)
         if not st.periods:
-            return Peer(t, cik, name, None, None, "No US GAAP annual data (IFRS filer?)")
+            return Peer(t, cik, name, None, None, "No annual XBRL data (10-K, 20-F or 40-F) in SEC companyfacts")
     except Exception as e:  # noqa: BLE001 - shown to the user per peer
         return Peer(t, "", "", None, None, str(e))
     md = None

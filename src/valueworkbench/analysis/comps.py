@@ -18,6 +18,14 @@ Implied value per share = peer multiple (median by default; mean or 25th / 75th 
 subject's figure on the basis you choose (LTM by default; NTM consensus, last FY, 3- or 5-year average
 or your own normalized figure); for EV multiples, minus net debt (total debt - cash - short-term
 investments), divided by diluted shares. Net debt and shares are always the latest (LTM) balance sheet.
+
+IFRS peers (20-F / 40-F filers such as Rentokil, RTO)
+  They load from their ifrs-full tags (edgar/ifrs.py) and are flagged: different accounting (IFRS 16
+  leases sit below EBITDA), LTM = last fiscal year (no 10-Q), one reporting currency (other-currency
+  years left blank), shares per ADR. By default they are left out of every peer statistic (mean,
+  median, percentiles, CV, the trend median and the implied values) but still shown, so US GAAP and
+  IFRS numbers aren't blindly mixed; CompsSet.exclude_ifrs turns that off. Price multiples are left
+  blank for a company reporting in a currency other than USD (the price is in USD).
 """
 from __future__ import annotations
 
@@ -101,12 +109,50 @@ def base_metrics(st: StatementSet, lab: str) -> dict:
             "shares": _shares(st, lab)}
 
 
+def accounting(st: StatementSet | None) -> str:
+    return getattr(st, "accounting", "US GAAP") or "US GAAP"
+
+
+def currency(st: StatementSet | None) -> str:
+    return getattr(st, "currency", "USD") or "USD"
+
+
+def is_ifrs(st: StatementSet | None) -> bool:
+    return accounting(st) == "IFRS"
+
+
+def priced_in_usd(st: StatementSet | None) -> bool:
+    """Prices are in USD (Yahoo, US listings): price x shares only means something for USD statements."""
+    return currency(st) == "USD"
+
+
+def left_out(peer: StatementSet | None, subject: StatementSet | None = None, exclude: bool = True) -> bool:
+    """True when this peer is kept out of the peer statistics: its accounting (IFRS vs US GAAP) differs
+    from the subject's and the 'leave out' setting is on. With no subject, IFRS peers are left out."""
+    if not exclude or peer is None:
+        return False
+    return accounting(peer) != (accounting(subject) if subject is not None else "US GAAP")
+
+
+def basis_tip(st: StatementSet | None) -> str:
+    """Tooltip for a flagged (IFRS / 20-F) company: how its figures were built and why they differ."""
+    if st is None:
+        return ""
+    notes = list(getattr(st, "basis_notes", []) or [])
+    if not notes and accounting(st) == "US GAAP" and getattr(st, "annual_form", "10-K") == "10-K":
+        return ""
+    return "\n".join(notes)
+
+
 def peer_row(st: StatementSet, price: float | None, beta: float | None = None) -> dict:
     lab = _ltm(st)
-    r = {"period": lab}
+    r = {"period": lab, "accounting": accounting(st), "currency": currency(st)}
     if lab is None:
         return r
     b = base_metrics(st, lab)
+    if not priced_in_usd(st):
+        price = None     # a USD price over GBP / EUR statements would be a currency error, not a multiple
+        r["note"] = f"Statements in {currency(st)}; the price is in USD, so price multiples are left blank."
     mcap = price * b["shares"] if price and b["shares"] else None
     rat = ratios.compute(st, {lab: mcap} if mcap else {})[lab]
     r.update({k: rat.get(k) for k in ("ev_rev", "ev_ebitda", "ev_ebit", "ev_fcff", "pe", "gross_margin",
@@ -126,6 +172,12 @@ def peer_row(st: StatementSet, price: float | None, beta: float | None = None) -
     r["eps_cagr3"], r["eps_cagr5"] = cagr(eps, g("DilutedEPS", 3), 3), cagr(eps, g("DilutedEPS", 5), 5)
     r["beta"] = beta
     return r
+
+
+def peer_stats(rows: list[dict], keys, keep=None) -> dict:
+    """{key: stats()} over the peer rows; keep(row) -> bool picks the rows that count (default all)."""
+    use = [r for r in rows if keep is None or keep(r)]
+    return {k: stats([r.get(k) for r in use]) for k in keys}
 
 
 def stats(values) -> dict:
@@ -273,7 +325,7 @@ def history(st: StatementSet, md=None, years: int = 10, ltm: bool = False, price
     as on the guideline table. It carries "_period" (its label) and "_end" (ISO date). When no quarter has
     been filed since the last 10-K, LTM is that fiscal year, at today's price."""
     from .scores import market_caps
-    caps = market_caps(st, md) if md is not None else {}
+    caps = market_caps(st, md) if md is not None and priced_in_usd(st) else {}
     rat = ratios.compute(st, caps)
     fys = [p.label for p in st.periods if p.kind == "FY"][-years:]
     out = _history_fy(st, rat, fys)
@@ -289,6 +341,8 @@ def ltm_metrics(st: StatementSet, price: float | None) -> dict:
     lab = _ltm(st)
     if lab is None:
         return {}
+    if not priced_in_usd(st):
+        price = None
     sh = st.value("SharesOutstanding", lab) or st.value("DilutedShares", lab)
     caps = {lab: price * sh} if price and sh else {}
     r = dict(ratios.compute(st, caps).get(lab, {}))
@@ -408,9 +462,14 @@ class CompsSet:
     overrides: dict = field(default_factory=dict)
     normalized: dict = field(default_factory=dict)
     excluded: list[str] = field(default_factory=list)
+    # Leave peers whose accounting differs from the subject's (IFRS vs US GAAP) out of the peer stats and
+    # implied values. On by default; saved in the body only when you turn it off ("ifrs_in_stats").
+    exclude_ifrs: bool = True
 
     def body(self) -> dict:
         b = {"peers": list(self.peers), "transactions": [dict(t) for t in self.transactions]}
+        if not self.exclude_ifrs:
+            b["ifrs_in_stats"] = True
         imp = {"basis": self.basis, "stat": self.stat, "overrides": dict(self.overrides),
                "normalized": dict(self.normalized), "excluded": list(self.excluded)}
         if imp != CompsSet().implied_settings():
@@ -436,4 +495,5 @@ class CompsSet:
                    {k: v for k, v in (imp.get("overrides") or {}).items() if k in IMPLIED and v in bases},
                    {k: float(v) for k, v in (imp.get("normalized") or {}).items()
                     if k in IMPLIED and isinstance(v, (int, float)) and not isinstance(v, bool)},
-                   [str(k) for k in imp.get("excluded") or []])
+                   [str(k) for k in imp.get("excluded") or []],
+                   not bool(body.get("ifrs_in_stats", False)))

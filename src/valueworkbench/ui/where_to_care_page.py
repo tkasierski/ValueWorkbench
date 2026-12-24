@@ -2,9 +2,14 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QLabel, QLineEdit
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
+    QVBoxLayout,
+)
 
 from ..analysis import where_to_care as W
+from ..analysis import wtc_prompt as WP
 from . import grid, theme
 from .buffett_page import card
 from .panels import PanelPage
@@ -25,7 +30,7 @@ def _num(text: str, pct: bool = False, scale: float = 1.0):
 
 
 class WhereToCarePage(PanelPage):
-    page_key = "wtc"
+    page_key = "wtc_v2"
     changed = Signal(dict)
 
     def __init__(self):
@@ -36,6 +41,59 @@ class WhereToCarePage(PanelPage):
         self.inputs = W.WtcInputs()
         self.result: W.WtcResult | None = None
         self._loading = False
+        # Optional hook: () -> {"company", "ticker", "factors"}. Without it the page looks for the
+        # main window's data and Critical Factors page among its parents.
+        self.context_provider = None
+        self._prompt_opts = WP.PromptOptions()
+
+        # ----- first: is this too hard? (your answers; nothing is locked) -----
+        gc, gl = card()
+        gl.addWidget(grid.note("Answer these before any modeling. If the first is No, or you can't name an edge, "
+                               "it belongs in the too-hard pile. Your call; nothing is locked."))
+        q1 = QLabel("1. Can I understand this business well enough to know roughly what it earns 10 years out?")
+        q1.setWordWrap(True)
+        q1.setStyleSheet(f"color: {theme.TEXT}; background: transparent; font-weight: 600;")
+        gl.addWidget(q1)
+        self.g_under = QComboBox()
+        for k, label in W.GATE_UNDERSTAND:
+            self.g_under.addItem(label, k)
+        self.g_under_why = QLineEdit()
+        self.g_under_why.setPlaceholderText("Why, in a line (what earns the money in 10 years?)")
+        r1 = QHBoxLayout()
+        r1.addWidget(self.g_under)
+        r1.addWidget(self.g_under_why, 1)
+        gl.addLayout(r1)
+        q2 = QLabel("2. What's my edge? (tick any that are true)")
+        q2.setWordWrap(True)
+        q2.setStyleSheet(f"color: {theme.TEXT}; background: transparent; font-weight: 600;")
+        gl.addWidget(q2)
+        self.g_edges = {}
+        for k, label in W.GATE_EDGES:
+            cb = QCheckBox(label)
+            self.g_edges[k] = cb
+            gl.addWidget(cb)
+        self.g_edge_why = QLineEdit()
+        self.g_edge_why.setPlaceholderText("The edge in one line (which critical factor, what you see that the Street doesn't)")
+        gl.addWidget(self.g_edge_why)
+        r3 = QHBoxLayout()
+        self.g_too_hard = QCheckBox("Too hard: pass")
+        self.g_too_hard.setStyleSheet(f"QCheckBox {{ color: {theme.AMBER}; font-weight: 600; }}")
+        self.g_too_hard_why = QLineEdit()
+        self.g_too_hard_why.setPlaceholderText("One-line reason")
+        r3.addWidget(self.g_too_hard)
+        r3.addWidget(self.g_too_hard_why, 1)
+        gl.addLayout(r3)
+        self.g_status = grid.note("")
+        gl.addWidget(self.g_status)
+        self.g_under.currentIndexChanged.connect(self._gate_edited)
+        self.g_too_hard.toggled.connect(self._gate_edited)
+        for cb in self.g_edges.values():
+            cb.toggled.connect(self._gate_edited)
+        for w in (self.g_under_why, self.g_edge_why, self.g_too_hard_why):
+            w.editingFinished.connect(self._gate_edited)
+        gc.setMinimumWidth(400)
+        gc.setMaximumWidth(480)
+        p_gate = self.add_panel("gate", "FIRST  ·  IS THIS TOO HARD?", gc, Qt.LeftDockWidgetArea)
 
         ic, il = card()
         form = QFormLayout()
@@ -71,20 +129,30 @@ class WhereToCarePage(PanelPage):
         self.use_avg.toggled.connect(self._edited)
         ic.setMinimumWidth(400)
         ic.setMaximumWidth(480)
-        p_in = self.add_panel("inputs", "INPUTS", ic, Qt.LeftDockWidgetArea)
+        self._inputs_card = ic
 
         tc, tl = card()
         self.headline = QLabel("")
         self.headline.setWordWrap(True)
         self.headline.setStyleSheet(f"color: {theme.TEXT}; background: transparent; font-weight: 600;")
         tl.addWidget(self.headline)
+        brow = QHBoxLayout()
+        self.prompt_btn = QPushButton("LLM prompt for a transcript")
+        self.prompt_btn.setToolTip("Build a prompt you paste into a chat LLM in your browser, with an earnings call "
+                                   "transcript under it, to check what was said against these thresholds. "
+                                   "Nothing is sent anywhere.")
+        self.prompt_btn.clicked.connect(self.open_prompt_dialog)
+        brow.addWidget(self.prompt_btn)
+        brow.addStretch()
+        tl.addLayout(brow)
         self.table = grid.table()
         tl.addWidget(self.table, 1)
         self.notes = grid.note("", theme.AMBER)
         tl.addWidget(self.notes)
         tl.addWidget(grid.note("Hover a row for the formula with the numbers plugged in. Zones match Critical "
                                "Factors: V volume, P pricing, OC operating cost, O other."))
-        p_t = self.add_panel("thresholds", "WHAT MOVES EPS BY YOUR MATERIALITY", tc, right_of=p_in)
+        p_t = self.add_panel("thresholds", "WHAT MOVES EPS BY YOUR MATERIALITY", tc, right_of=p_gate)
+        p_in = self.add_panel("inputs", "INPUTS", self._inputs_card, below=p_gate)
 
         ec, el = card()
         self.exp = grid.table()
@@ -96,8 +164,11 @@ class WhereToCarePage(PanelPage):
         vc, vl = card()
         self.versions = VersionsPanel("EPS base")
         vl.addWidget(self.versions)
-        self.add_panel("versions", "VERSIONS", vc, below=p_in)
+        p_v = self.add_panel("versions", "VERSIONS", vc, below=p_in)
+        self.tabifyDockWidget(p_in, p_v)
+        p_in.raise_()
         self.resizeDocks([p_t, p_e], [440, 380], Qt.Vertical)
+        self.resizeDocks([p_gate, p_in], [380, 420], Qt.Vertical)
         self.finish_layout()
 
     # ----- data -----
@@ -139,7 +210,29 @@ class WhereToCarePage(PanelPage):
         self.shares.setText("" if a.shares is None else f"{a.shares / 1e6:g}")
         self.margin.setText("" if a.incr_margin is None else f"{a.incr_margin * 100:g}")
         self.use_avg.setChecked(a.use_avg_margin)
+        g = a.gate or {}
+        self.g_under.setCurrentIndex(max(0, self.g_under.findData(g.get("understand") or "")))
+        self.g_under_why.setText(g.get("understand_why") or "")
+        for k, cb in self.g_edges.items():
+            cb.setChecked(k in (g.get("edges") or []))
+        self.g_edge_why.setText(g.get("edge_why") or "")
+        self.g_too_hard.setChecked(bool(g.get("too_hard")))
+        self.g_too_hard_why.setText(g.get("too_hard_why") or "")
+        self.g_status.setText(W.gate_summary(g))
         self._loading = False
+
+    def _gate_edited(self, *_):
+        if self._loading:
+            return
+        g = {"understand": self.g_under.currentData() or "", "understand_why": self.g_under_why.text().strip(),
+             "edges": [k for k, cb in self.g_edges.items() if cb.isChecked()],
+             "edge_why": self.g_edge_why.text().strip(), "too_hard": self.g_too_hard.isChecked(),
+             "too_hard_why": self.g_too_hard_why.text().strip()}
+        if g == (self.inputs.gate or {}):
+            return
+        self.inputs.gate = g
+        self.g_status.setText(W.gate_summary(g))
+        self.changed.emit(self.body())
 
     def _edited(self, *_):
         if self._loading:
@@ -213,3 +306,107 @@ class WhereToCarePage(PanelPage):
         self.exp_note.setText(gap + (ex["why_blank"] or ""))
         if save:
             self.changed.emit(self.body())
+
+    # ----- LLM prompt -----
+    def prompt_context(self) -> dict:
+        if callable(self.context_provider):
+            try:
+                return dict(self.context_provider() or {})
+            except Exception:
+                pass
+        ctx = {"company": getattr(self.st, "name", "") or "", "ticker": getattr(self.md, "ticker", "") or "",
+               "factors": []}
+        w = self.parent()
+        while w is not None:
+            data = getattr(w, "data", None)
+            if data is not None and not ctx["ticker"]:
+                ctx["ticker"] = getattr(data, "ticker", "") or ""
+            if not ctx["company"] and data is not None:
+                ctx["company"] = getattr(data, "name", "") or ""
+            fp = getattr(w, "factors", None)
+            if fp is not None and isinstance(getattr(fp, "items", None), list):
+                ctx["factors"] = fp.items
+                break
+            w = w.parent()
+        return ctx
+
+    def build_prompt(self, options: WP.PromptOptions | None = None) -> str:
+        if self.result is None:
+            return ""
+        ctx = self.prompt_context()
+        segs = dict(W.segment_revenue(self.segments, self.st)) if self.st is not None else {}
+        return WP.build_prompt(ctx.get("company", ""), ctx.get("ticker", ""), self.result, self.inputs,
+                               ctx.get("factors") or [], options or self._prompt_opts, segs)
+
+    def open_prompt_dialog(self):
+        if self.result is None:
+            return None
+        dlg = PromptDialog(self)
+        dlg.show()
+        return dlg
+
+
+class PromptDialog(QDialog):
+    """Read-only, selectable prompt text with Copy to clipboard and a few options."""
+
+    def __init__(self, page: WhereToCarePage):
+        super().__init__(page)
+        self.page = page
+        self.setWindowTitle("LLM prompt for an earnings call transcript")
+        self.resize(820, 760)
+        self.setSizeGripEnabled(True)
+        o = page._prompt_opts
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        self.period = QLineEdit(o.period)
+        self.period.setPlaceholderText("e.g. Q3 FY2026 earnings call")
+        form.addRow("Quarter / period", self.period)
+        lay.addLayout(form)
+        self.inc_f = QCheckBox("Include Critical Factors (top 3 by T + pinned)")
+        self.inc_f.setChecked(o.include_factors)
+        self.inc_o = QCheckBox("Include my other (non-critical) factors")
+        self.inc_o.setChecked(o.include_other_factors)
+        self.inc_n = QCheckBox("Include items with no numeric threshold (zone N, unsized lines)")
+        self.inc_n.setChecked(o.include_unthresholded)
+        for c in (self.inc_f, self.inc_o, self.inc_n):
+            lay.addWidget(c)
+            c.toggled.connect(self.regenerate)
+        self.period.textChanged.connect(self.regenerate)
+        self.text = QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        self.text.setFont(theme.mono_font(9))
+        self.text.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        lay.addWidget(self.text, 1)
+        lay.addWidget(grid.note("Paste this into the chat window in your browser, then paste the transcript under "
+                                "the last line. The app sends nothing anywhere. The output reports evidence "
+                                "against your thresholds; the judgment stays yours."))
+        row = QHBoxLayout()
+        self.copy_btn = QPushButton("Copy to clipboard")
+        self.copy_btn.clicked.connect(self.copy)
+        row.addWidget(self.copy_btn)
+        self.status = QLabel("")
+        self.status.setMinimumWidth(120)
+        self.status.setStyleSheet(f"color: {theme.ACCENT}; background: transparent;")
+        row.addWidget(self.status)
+        row.addStretch()
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.regenerate()
+
+    def options(self) -> WP.PromptOptions:
+        return WP.PromptOptions(period=self.period.text().strip() or "the latest quarter",
+                                include_factors=self.inc_f.isChecked(),
+                                include_other_factors=self.inc_o.isChecked(),
+                                include_unthresholded=self.inc_n.isChecked())
+
+    def regenerate(self, *_):
+        self.page._prompt_opts = self.options()
+        self.text.setPlainText(self.page.build_prompt(self.page._prompt_opts))
+        self.status.setText("")
+
+    def copy(self):
+        QGuiApplication.clipboard().setText(self.text.toPlainText())
+        self.status.setText("Copied.")

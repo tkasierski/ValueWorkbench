@@ -26,10 +26,75 @@ import dataclasses
 
 import pandas as pd
 
+from . import ifrs as ifrsmod
 from .taxonomy import DURATION, INSTANT, LineItem, STATEMENTS, all_items, by_key
 
 ANNUAL_MIN_DAYS, ANNUAL_MAX_DAYS = 340, 380
 LOOKBACK_YEARS = 1   # extra fiscal years loaded but not shown
+
+
+@dataclass(frozen=True)
+class Basis:
+    """Which facts a company's statements are built from.
+
+    US filers: us-gaap tags from 10-K / 10-Q, in USD (unchanged). Foreign private issuers file 20-F or
+    40-F; their tags are ifrs-full (IFRS filers, edgar/ifrs.py) or us-gaap, in their own reporting
+    currency, with no 10-Q (LTM = last fiscal year unless a 6-K carries XBRL)."""
+    accounting: str = "US GAAP"           # "US GAAP" or "IFRS"
+    taxonomy: str = "us-gaap"
+    annual_forms: tuple = ("10-K",)
+    quarter_forms: tuple = ("10-Q",)
+    currency: str = "USD"
+
+    @property
+    def is_ifrs(self) -> bool:
+        return self.accounting == "IFRS"
+
+    @property
+    def foreign(self) -> bool:
+        return self.annual_forms != ("10-K",)
+
+    def unit(self, unit: str) -> str:
+        """Our line units are written in USD; a filer reporting in GBP reads GBP, GBP/shares."""
+        return unit.replace("USD", self.currency) if self.currency != "USD" else unit
+
+    def tags(self, item: LineItem) -> list[str]:
+        return ifrsmod.ifrs_tags(item.key) if self.is_ifrs else list(item.tags)
+
+
+GAAP = Basis()
+
+
+def detect_basis(facts: pd.DataFrame | None) -> Basis:
+    """US GAAP 10-K filer (the usual case), else a 20-F / 40-F filer in IFRS or US GAAP."""
+    if facts is None or facts.empty:
+        return GAAP
+    form = facts["form"].fillna("").astype(str)
+    gaap = facts["taxonomy"] == "us-gaap"
+    if (gaap & form.str.startswith(("10-K", "10-Q"))).any():
+        return GAAP
+    fpi = form.str.startswith(ifrsmod.FPI_ANNUAL_FORMS)
+    if (gaap & fpi).any():
+        cur = ifrsmod.reporting_currency(facts, "us-gaap", ifrsmod.FPI_ANNUAL_FORMS,
+                                         ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax",
+                                          "NetIncomeLoss", "Assets"])
+        return Basis("US GAAP", "us-gaap", ifrsmod.FPI_ANNUAL_FORMS, ("6-K",), cur)
+    ifrs = facts["taxonomy"] == ifrsmod.IFRS
+    if ifrs.any():
+        cur = ifrsmod.reporting_currency(facts, ifrsmod.IFRS, ifrsmod.ANNUAL_FORMS)
+        return Basis("IFRS", ifrsmod.IFRS, ifrsmod.ANNUAL_FORMS, ("6-K",), cur)
+    return GAAP
+
+
+def prepare(facts: pd.DataFrame | None) -> tuple[pd.DataFrame | None, Basis]:
+    """(facts ready for our line items, basis). IFRS working-capital adjustments are filed as the cash
+    effect; our lines are filed as the increase, so those tags are negated here, once."""
+    basis = detect_basis(facts)
+    if basis.is_ifrs:
+        facts = facts.copy()
+        m = (facts["taxonomy"] == ifrsmod.IFRS) & facts["tag"].isin(ifrsmod.NEGATE)
+        facts.loc[m, "val"] = -facts.loc[m, "val"]
+    return facts, basis
 
 
 @dataclass(frozen=True)
@@ -81,6 +146,17 @@ class StatementSet:
     lookback: list[Period] = field(default_factory=list)
     # Disclosed rates (weighted-average interest on debt), latest 10-K: {"lt": (rate, end), "st": (rate, end)}
     debt_rates: dict = field(default_factory=dict)
+    # How the figures were built: "US GAAP" or "IFRS", reporting currency, annual form (10-K, 20-F, 40-F),
+    # ordinary shares per ADR when share figures were put on an ADR basis, and plain notes for 20-F filers.
+    accounting: str = "US GAAP"
+    currency: str = "USD"
+    annual_form: str = "10-K"
+    adr_ratio: float | None = None
+    basis_notes: list = field(default_factory=list)
+
+    @property
+    def is_ifrs(self) -> bool:
+        return self.accounting == "IFRS"
 
     def fy_labels(self, include_lookback: bool = True) -> list[str]:
         fys = [p.label for p in self.periods if p.kind == "FY"]
@@ -117,20 +193,23 @@ def _src(role: str, row) -> Source:
     )
 
 
-def _tag_rows(facts: pd.DataFrame, tag: str, unit: str) -> pd.DataFrame:
-    return facts[(facts["taxonomy"] == "us-gaap") & (facts["tag"] == tag) & (facts["unit"] == unit)
+def _tag_rows(facts: pd.DataFrame, tag: str, unit: str, basis: Basis = GAAP) -> pd.DataFrame:
+    return facts[(facts["taxonomy"] == basis.taxonomy) & (facts["tag"] == tag) & (facts["unit"] == basis.unit(unit))
                  & facts["end"].notna() & facts["val"].notna()]
 
 
-def _is_form(series: pd.Series, prefix: str) -> pd.Series:
-    return series.fillna("").astype(str).str.startswith(prefix)
+def _is_form(series: pd.Series, prefix) -> pd.Series:
+    """prefix: one form ("10-K") or a tuple of them; amendments (10-K/A, 20-F/A) count."""
+    if isinstance(prefix, (tuple, list)) and not prefix:
+        return pd.Series(False, index=series.index)
+    return series.fillna("").astype(str).str.startswith(tuple(prefix) if isinstance(prefix, list) else prefix)
 
 
-def annual_values(facts: pd.DataFrame, item: LineItem) -> dict[pd.Timestamp, tuple[float, Source]]:
+def annual_values(facts: pd.DataFrame, item: LineItem, basis: Basis = GAAP) -> dict[pd.Timestamp, tuple[float, Source]]:
     out: dict[pd.Timestamp, tuple[float, Source]] = {}
-    for tag in item.tags:  # priority order: first tag with a value for that end wins
-        t = _tag_rows(facts, tag, item.unit)
-        t = t[_is_form(t["form"], "10-K")]
+    for tag in basis.tags(item):  # priority order: first tag with a value for that end wins
+        t = _tag_rows(facts, tag, item.unit, basis)
+        t = t[_is_form(t["form"], basis.annual_forms)]
         if item.kind == INSTANT:
             t = t[t["days"].isna()]
         else:
@@ -144,14 +223,14 @@ def annual_values(facts: pd.DataFrame, item: LineItem) -> dict[pd.Timestamp, tup
     return out
 
 
-def _restate_for_splits(facts: pd.DataFrame, item: LineItem, merged: dict) -> None:
+def _restate_for_splits(facts: pd.DataFrame, item: LineItem, merged: dict, basis: Basis = GAAP) -> None:
     """Later 10-Ks restate share counts and per-share figures for a split, but years that were never
     refiled keep the old basis (AAPL FY2017 diluted shares 5.25bn next to 20bn in FY2018). Put every
     year on today's basis, using the split seen in the restatements."""
     events = []
-    for tag in item.tags:
-        t = _tag_rows(facts, tag, item.unit)
-        t = t[_is_form(t["form"], "10-K")]
+    for tag in basis.tags(item):
+        t = _tag_rows(facts, tag, item.unit, basis)
+        t = t[_is_form(t["form"], basis.annual_forms)]
         t = t[t["days"].isna()] if item.kind == INSTANT else t[t["days"].between(ANNUAL_MIN_DAYS, ANNUAL_MAX_DAYS)]
         if not t.empty:
             events += [e for e in _split_events(t) if e not in events]
@@ -179,7 +258,7 @@ def _split_events(t: pd.DataFrame) -> list[tuple[pd.Timestamp, float]]:
     """Stock splits seen as restatements: a refiling that moves the same periods' figures by a split
     ratio. Only counted when at least two different years move by the same ratio in the same filing
     (one year moving is usually an ordinary restatement). Returns [(filed date, share-count multiplier)]."""
-    per_share = str(t["unit"].iloc[0]) == "USD/shares"
+    per_share = str(t["unit"].iloc[0]).endswith("/shares")
     seen: dict[tuple[str, float], set] = {}
     when: dict[tuple[str, float], pd.Timestamp] = {}
     for end, g in t.sort_values("filed").groupby("end"):
@@ -202,18 +281,19 @@ def _split_events(t: pd.DataFrame) -> list[tuple[pd.Timestamp, float]]:
     return events
 
 
-def latest_quarter_end(facts: pd.DataFrame, items: list[LineItem]) -> pd.Timestamp | None:
-    tags = {t for i in items for t in i.tags}
-    q = facts[(facts["taxonomy"] == "us-gaap") & facts["tag"].isin(tags) & _is_form(facts["form"], "10-Q")]
+def latest_quarter_end(facts: pd.DataFrame, items: list[LineItem], basis: Basis = GAAP) -> pd.Timestamp | None:
+    tags = {t for i in items for t in basis.tags(i)}
+    q = facts[(facts["taxonomy"] == basis.taxonomy) & facts["tag"].isin(tags)
+              & _is_form(facts["form"], basis.quarter_forms)]
     return None if q.empty else q["end"].max()
 
 
-def quarter_values(facts: pd.DataFrame, item: LineItem, q_end: pd.Timestamp):
+def quarter_values(facts: pd.DataFrame, item: LineItem, q_end: pd.Timestamp, basis: Basis = GAAP):
     """(current row, prior-year row or None) at the latest 10-Q date, for the first tag that has one."""
     shortest = item.key == "DilutedShares"
-    for tag in item.tags:
-        t = _tag_rows(facts, tag, item.unit)
-        t = t[_is_form(t["form"], "10-Q")]
+    for tag in basis.tags(item):
+        t = _tag_rows(facts, tag, item.unit, basis)
+        t = t[_is_form(t["form"], basis.quarter_forms)]
         cur = t[t["end"] == q_end]
         if cur.empty:
             continue
@@ -276,21 +356,33 @@ def _differs(a: float, b: float, tol: float = 0.005) -> bool:
 
 
 def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
-          include_leases_in_debt: bool = False, filed: pd.DataFrame | None = None) -> StatementSet:
+          include_leases_in_debt: bool = False, filed: pd.DataFrame | None = None,
+          adr_ratio: float | None = None) -> StatementSet:
     """Rebuild statements. `filed` (optional) is mapping.map_rows() output from the filings themselves;
-    where it has a value it wins (it is what the company printed), and companyfacts fills the gaps."""
+    where it has a value it wins (it is what the company printed), and companyfacts fills the gaps.
+
+    20-F / 40-F filers (IFRS or US GAAP) are read from their own taxonomy and reporting currency (see
+    Basis). adr_ratio: ordinary shares per ADR, when the price you'll use is the ADR's; share counts are
+    divided and per-share figures multiplied by it, so price x shares is the market cap."""
+    facts, basis = prepare(facts)
     items = [i for i in all_items() if i.tags]
     annual: dict[str, dict] = {}
     conflicts: dict[tuple[str, pd.Timestamp], str] = {}
+    adr = adr_ratio if adr_ratio and adr_ratio > 0 and abs(adr_ratio - 1) > 1e-9 else None
     for i in items:
-        merged = dict(annual_values(facts, i)) if facts is not None and not facts.empty else {}
+        merged = dict(annual_values(facts, i, basis)) if facts is not None and not facts.empty else {}
         for end, (val, src) in _filed_annual(filed, i).items():
             if end in merged and src.via != "your mapping" and i.key not in _sum_keys() and _differs(merged[end][0], val):
                 conflicts[(i.key, end)] = (f"Face statement shows {val:,.0f}; SEC companyfacts tag "
                                            f"{merged[end][1].tag} shows {merged[end][0]:,.0f}.")
             merged[end] = (val, src)
         if i.unit in ("shares", "USD/shares") and facts is not None and not facts.empty:
-            _restate_for_splits(facts, i, merged)
+            _restate_for_splits(facts, i, merged, basis)
+        if adr and i.unit in ("shares", "USD/shares"):
+            m = 1 / adr if i.unit == "shares" else adr
+            note = f"per ADR: 1 ADR = {adr:g} ordinary shares"
+            merged = {e: (v * m, dataclasses.replace(s, label=f"{s.label or s.tag} ({note})"))
+                      for e, (v, s) in merged.items()}
         annual[i.key] = merged
 
     fy_ends: set[pd.Timestamp] = set()
@@ -316,7 +408,7 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
     # ----- LTM -----
     q_ends = []
     if facts is not None and not facts.empty:
-        qe = latest_quarter_end(facts, items)
+        qe = latest_quarter_end(facts, items, basis)
         if qe is not None:
             q_ends.append(qe)
     if filed is not None and not filed.empty:
@@ -334,7 +426,7 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
             for i in items:
                 cur, py = _filed_quarter(filed, i, q_end)
                 if (cur is None or py is None) and facts is not None and not facts.empty:
-                    fc, fp = quarter_values(facts, i, q_end)
+                    fc, fp = quarter_values(facts, i, q_end, basis)
                     role_c = "BAL" if i.kind == INSTANT else ("Q" if i.key == "DilutedShares" else "YTD")
                     role_p = "BAL_PY" if i.kind == INSTANT else ("Q" if i.key == "DilutedShares" else "YTD_PY")
                     if cur is None and fc is not None:
@@ -372,11 +464,12 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
         else:
             ltm_end = last_fy_end
             ltm = Period(f"LTM {last_fy_end:%b-%Y}", "LTM", last_fy_end, last_fy_end.year)
+            why = ("LTM equals the latest fiscal year: 20-F / 40-F filers file no 10-Q (6-K interim reports "
+                   "carry no XBRL)." if basis.foreign else "LTM equals the latest fiscal year (no newer 10-Q).")
             for i in items:
                 src = cells[(i.key, f"FY{last_fy_end.year}")]
                 cells[(i.key, ltm.label)] = Cell(src.value, list(src.sources),
-                                                 warnings=["LTM equals the latest fiscal year (no newer 10-Q)."]
-                                                 if src.value is not None else [])
+                                                 warnings=[why] if src.value is not None else [])
         periods.append(ltm)
 
     # ----- EBIT fallback -----
@@ -420,6 +513,8 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
                         cell.warnings.append("Treated as zero (not filed): " + ", ".join(missing))
                     cells[(d.key, p.label)] = cell
 
+    if basis.foreign:
+        _fill_ifrs_totals(facts, basis, lookback + periods, cells)
     _fill_totals(lookback + periods, cells)
     rates = _debt_rates(facts) if facts is not None and not facts.empty else {}
     for p in lookback + periods:
@@ -431,7 +526,64 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
     _flag_stopped(items, periods, cells)
     out = StatementSet(cik, name, periods, cells, ltm_parts, ltm_end, last_fy_end, lookback)
     out.debt_rates = rates
+    out.accounting, out.currency, out.annual_form = basis.accounting, basis.currency, basis.annual_forms[0]
+    out.adr_ratio = adr
+    if basis.foreign:
+        out.basis_notes = _foreign_notes(facts, basis, out, adr)
     return out
+
+
+def _fill_ifrs_totals(facts, basis: Basis, periods, cells) -> None:
+    """IFRS balance sheets often have no total assets / total liabilities line (Rentokil files current and
+    non-current only): add them up. Intangibles ex. goodwill from 'intangible assets and goodwill'."""
+    for total, parts in (("Assets", ("CurrentAssets", "NoncurrentAssets")),
+                         ("Liabilities", ("CurrentLiabilities", "NoncurrentLiabilities"))):
+        for p in periods:
+            c = cells.get((total, p.label))
+            vals = [cells.get((k, p.label)) for k in parts]
+            if c is None or c.value is not None or any(v is None or v.value is None for v in vals):
+                continue
+            cells[(total, p.label)] = Cell(sum(v.value for v in vals), [], derived_from=list(parts),
+                                           warnings=["Not filed as one line; current + non-current."])
+    if basis.is_ifrs and facts is not None and not facts.empty:
+        both = annual_values(facts, LineItem("_IntangiblesAndGoodwill", "", ["IntangibleAssetsAndGoodwill"], INSTANT),
+                             dataclasses.replace(basis, accounting="US GAAP"))
+        for p in periods:
+            c, g = cells.get(("Intangibles", p.label)), cells.get(("Goodwill", p.label))
+            hit = both.get(p.end)
+            if c is None or c.value is not None or g is None or g.value is None or hit is None:
+                continue
+            cells[("Intangibles", p.label)] = Cell(hit[0] - g.value, [hit[1]], derived_from=["Goodwill"],
+                                                   warnings=["Intangible assets and goodwill (filed) - goodwill."])
+
+
+def _foreign_notes(facts, basis: Basis, st: StatementSet, adr) -> list[str]:
+    """Plain notes on how a 20-F / 40-F filer's statements were built (shown in tooltips)."""
+    notes = [f"{basis.accounting} filer ({basis.annual_forms[0]}); figures in {basis.currency} as filed."]
+    # years filed only in another currency are left blank, never converted or mixed
+    shown = {p.end for p in st.lookback + st.periods if p.kind == "FY"}
+    other: dict[str, set] = {}
+    rev_tags = basis.tags(by_key()["Revenue"]) + basis.tags(by_key()["NetIncome"])
+    t = facts[(facts["taxonomy"] == basis.taxonomy) & facts["tag"].isin(rev_tags)
+              & _is_form(facts["form"], basis.annual_forms) & facts["days"].between(ANNUAL_MIN_DAYS, ANNUAL_MAX_DAYS)]
+    for unit, g in t.groupby("unit"):
+        if unit == basis.currency:
+            continue
+        missing = sorted({e.year for e in g["end"] if e not in shown})
+        if missing:
+            other[str(unit)] = set(missing)
+    for unit, ys in other.items():
+        yl = sorted(ys)
+        span = f"FY{yl[0]}" + (f"-FY{yl[-1]}" if len(yl) > 1 else "")
+        notes.append(f"{span} filed only in {unit}: left blank rather than converted or mixed with {basis.currency}.")
+    if st.periods and st.periods[-1].kind == "LTM" and st.ltm_end == st.last_fy_end:
+        notes.append("LTM = last fiscal year (no 10-Q; 6-K interim reports carry no XBRL).")
+    if adr:
+        notes.append(f"Share counts and per-share figures are per ADR (1 ADR = {adr:g} ordinary shares), to match "
+                     "the ADR price.")
+    if basis.is_ifrs:
+        notes.append(ifrsmod.LEASE_NOTE)
+    return notes
 
 
 def _fill_totals(periods, cells) -> None:
@@ -481,9 +633,10 @@ def to_edgar_raw(facts: pd.DataFrame, statements: StatementSet, keys: list[str] 
     """
     keyed = by_key()
     rows = []
+    facts, basis = prepare(facts)
     for key in keys or [i.key for i in all_items() if i.tags]:
         item = keyed[key]
-        for end, (val, _) in sorted(annual_values(facts, item).items()):
+        for end, (val, _) in sorted(annual_values(facts, item, basis).items()):
             rows.append((key, "FY", end.year, end, val))
         for role, cell in statements.ltm_parts.get(key, {}).items():
             end = pd.Timestamp(cell.sources[0].end)

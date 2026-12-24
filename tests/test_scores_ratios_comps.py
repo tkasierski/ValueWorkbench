@@ -129,6 +129,6 @@ def test_model_grid_cells_map_to_drivers():
     from valueworkbench.ui.model_page import grid_driver
     act = {"method": "Growth", "margin_year": 7}
     assert grid_driver("growth", 1, act) == "growth_y1" and grid_driver("growth", 4, act) == "growth_y2_5"
-    assert grid_driver("growth", 7, act) is None and grid_driver("margin", 3, act) is None
-    assert grid_driver("margin", 7, act) == "margin_target" and grid_driver("sc", 8, act) == "sc_y6_10"
+    assert grid_driver("growth", 7, act) is None and grid_driver("margin", 3, act) == "margin@3"
+    assert grid_driver("margin", 7, act) == "margin@7" and grid_driver("sc", 8, act) == "sc_y6_10"
     assert grid_driver("growth", 1, {"method": "TAM"}) is None

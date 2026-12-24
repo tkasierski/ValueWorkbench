@@ -64,6 +64,32 @@ FUNCTIONS = [(name, True) for _g, names in GROUPS for name in names]
 GROUP_OF = {name: g for g, names in GROUPS for name in names}
 
 
+def _hscroll(w: QWidget) -> QWidget:
+    """A top bar that can shrink below its natural width: it scrolls sideways instead of
+    setting a minimum width for the whole window (so the window resizes freely)."""
+    from PySide6.QtWidgets import QFrame, QScrollArea, QSizePolicy
+    sa = QScrollArea()
+    sa.setWidget(w)
+    sa.setWidgetResizable(True)
+    sa.setFrameShape(QFrame.NoFrame)
+    sa.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+    sa.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+    sa.setStyleSheet("QScrollArea { background: transparent; } QScrollBar:horizontal { height: 6px; }")
+
+    def fit():
+        bar = sa.horizontalScrollBar()
+        width = max(sa.viewport().width(), w.minimumSizeHint().width())
+        lay = w.layout()
+        h = lay.totalHeightForWidth(width) if lay is not None and lay.hasHeightForWidth() else -1
+        h = max(h, w.sizeHint().height(), w.minimumSizeHint().height())
+        extra = bar.sizeHint().height() if w.minimumSizeHint().width() > sa.viewport().width() else 0
+        sa.setFixedHeight(h + extra)
+    sa.resizeEvent = lambda e, f=fit, base=sa.resizeEvent: (base(e), f())
+    fit()
+    return sa
+
+
 def fmt(value: float | None, unit: str) -> str:
     if value is None:
         return ""
@@ -299,8 +325,8 @@ class MainWindow(QMainWindow):
         outer = QVBoxLayout(central)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        outer.addWidget(self._command_bar())
-        outer.addWidget(self._header())
+        outer.addWidget(_hscroll(self._command_bar()))
+        outer.addWidget(_hscroll(self._header()))
         self.tabs = TabRow()                    # every page of a group is always visible, never behind arrows
         for i, (name, enabled) in enumerate(FUNCTIONS):
             self.tabs.addTab(name)
@@ -328,7 +354,7 @@ class MainWindow(QMainWindow):
         self.panels_btn.setToolTip("Show or hide panels, or reset this page's layout")
         self.panels_btn.clicked.connect(self._panels_menu)
         tl.addWidget(self.panels_btn)
-        outer.addWidget(groups_row)
+        outer.addWidget(_hscroll(groups_row))
         tabs_row = QWidget()
         tabs_row.setObjectName("TabsRow")
         tl = QHBoxLayout(tabs_row)
@@ -342,7 +368,7 @@ class MainWindow(QMainWindow):
             b.clicked.connect(slot)
             tl.addWidget(b)
             self.fin_buttons.append(b)
-        outer.addWidget(tabs_row)
+        outer.addWidget(_hscroll(tabs_row))
 
         self.tree = QTreeWidget()
         self.tree.setAlternatingRowColors(True)
@@ -497,10 +523,12 @@ class MainWindow(QMainWindow):
         self.command.setMinimumWidth(170)
         lay.addWidget(self.command, 1)
         lay.addStretch()
-        self.saved_lbl = QLabel("✓ Autosave on")
-        self.saved_lbl.setObjectName("Meta")
-        self.saved_lbl.setToolTip("Everything you type or change is saved to this PC as you go; there is no Save "
-                                  "button to forget. Ctrl+S confirms it.")
+        self.saved_lbl = QPushButton("✓ Autosave on")
+        self.saved_lbl.setObjectName("SaveAll")
+        self.saved_lbl.setCursor(Qt.PointingHandCursor)
+        self.saved_lbl.clicked.connect(self._save_now)
+        self.saved_lbl.setToolTip("Everything you type or change is saved to this PC as you go. Click (or Ctrl+S) "
+                                  "to save anything still pending in every tab and see what is saved for this company.")
         lay.addWidget(self.saved_lbl)
         lay.addSpacing(8)
         self.chip_checks = QLabel("No company")
@@ -537,7 +565,7 @@ class MainWindow(QMainWindow):
         self.h_name.setObjectName("CompanyName")
         self.h_meta = QLabel("")
         self.h_meta.setObjectName("Meta")
-        self.h_meta.setWordWrap(True)               # wraps on small screens instead of widening the window
+        self.h_meta.setWordWrap(False)              # the header scrolls sideways on small screens
         self.h_meta.setMinimumWidth(120)
         self.h_name.setMinimumWidth(120)
         lay.addWidget(self.h_ticker)
@@ -564,6 +592,14 @@ class MainWindow(QMainWindow):
         self.save_btn.setEnabled(False)
         self.save_btn.clicked.connect(self.toggle_saved)
         lay.addWidget(self.save_btn)
+        lay.addSpacing(8)
+        self.h_hard = QLabel("TOO HARD")
+        self.h_hard.setStyleSheet(f"color: {theme.BG}; background: {theme.AMBER}; border-radius: 4px; "
+                                  "padding: 2px 6px; font-weight: 700;")
+        self.h_hard.setCursor(Qt.PointingHandCursor)
+        self.h_hard.mousePressEvent = lambda _e: self.tabs.setCurrentIndex([n for n, _ in FUNCTIONS].index("WHERE TO CARE"))
+        self.h_hard.hide()
+        lay.addWidget(self.h_hard)
         lay.addSpacing(14)
         col = QVBoxLayout()
         col.addWidget(self.h_name)
@@ -601,6 +637,14 @@ class MainWindow(QMainWindow):
             return
         self.watch.set_saved(self.data.cik, not self.watch.is_saved(self.data.cik))
 
+    def add_to_names(self):
+        if self.data and not self.watch.is_saved(self.data.cik):
+            self.watch.set_saved(self.data.cik, True)
+            self.statusBar().showMessage(f"{self.data.ticker or self.data.cik} added to NAMES.", 5000)
+        elif self.data:
+            self.statusBar().showMessage("Already in NAMES. Your work saves automatically; click Saved at the top "
+                                         "(or Ctrl+S) to check.", 6000)
+
     def _show_saved_state(self):
         on = bool(self.data) and self.watch.is_saved(self.data.cik)
         self.save_btn.setEnabled(bool(self.data))
@@ -637,10 +681,54 @@ class MainWindow(QMainWindow):
         from datetime import datetime
         self.saved_lbl.setText("✓ Saved " + datetime.now().strftime("%I:%M %p").lstrip("0"))
 
-    def _save_now(self):
+    ANALYSIS_NAMES = {"overview": "Overview notes", "moat": "Moat", "where_to_care": "Where to Care",
+                      "factors": "Critical Factors", "management": "Management", "buffett": "Buffett Style",
+                      "model": "Model (DCF)", "reverse_dcf": "Reverse DCF", "base_rates": "Base Rates",
+                      "theoretical_loss": "Theoretical Loss", "comps": "Comps", "valuation_summary": "Summary",
+                      "documents": "Documents", "notes": "Notes", "journal": "Journal", "news": "News",
+                      "targets": "Price / buy targets", "chart": "Chart"}
+
+    def _flush_pending(self):
+        """Write every change that is still waiting on a short typing timer, for the company now open."""
+        pending = [(self._notes_timer, self._save_notes), (self.journal._timer, self.journal._save),
+                   (self.mgmt._timer, self.mgmt._save), (self.summary._save_timer, self.summary._save),
+                   (self.moat._vtimer, lambda: self.moat.changed.emit(self.moat.body()))]
+        for timer, fn in pending:
+            if timer.isActive():
+                timer.stop()
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001
+                    pass
         self.notes_page.flush()
+
+    def _save_now(self):
+        self._flush_pending()
         self._on_saved()
-        self.statusBar().showMessage("All your work is saved (it saves automatically as you go).", 5000)
+        if not self.data:
+            self.statusBar().showMessage("Nothing open yet.", 5000)
+            return
+        self._save_targets()
+        from datetime import datetime, timezone
+        saved = self.store.saved_analyses(self.data.cik)
+        lines = []
+        for key, when in sorted(saved.items(), key=lambda kv: kv[1], reverse=True):
+            try:
+                t = datetime.fromisoformat(when.replace("Z", "+00:00"))
+                if t.tzinfo is None:
+                    t = t.replace(tzinfo=timezone.utc)
+                when_s = t.astimezone().strftime("%b %d, %I:%M %p").replace(" 0", " ")
+            except ValueError:
+                when_s = when[:16]
+            lines.append(f"{self.ANALYSIS_NAMES.get(key, key.replace('_', ' ').title()):<22} last saved {when_s}")
+        msg = QMessageBox(self)
+        msg.setWindowTitle("Saved")
+        msg.setText(f"Everything for {self.data.ticker or self.data.cik} is saved on this PC.")
+        msg.setInformativeText("Every change saves the moment you make it (typing saves within a second); "
+                               "this also wrote anything still pending. What's saved for this company:\n\n"
+                               + ("\n".join(lines) or "Nothing yet: you haven't entered any work for it."))
+        msg.setStyleSheet(f"QLabel {{ font-family: '{theme.mono_font(9).family()}'; }}")
+        msg.exec()
 
     def _save_targets(self):
         if not self.data:
@@ -758,7 +846,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Daily backup failed: {e}  (Settings > Backup folder)")
 
     def closeEvent(self, event):
-        self.notes_page.flush()
+        self._flush_pending()
         self._auto_backup()
         self.save_layouts()
         self.comps.wait()
@@ -777,7 +865,7 @@ class MainWindow(QMainWindow):
         self.watch.setMinimumWidth(240)
         self.watch.open_ticker.connect(self.open_ticker)
         self.watch.refresh_prices.connect(self.refresh_prices)
-        self.watch.save_current.connect(self.toggle_saved)
+        self.watch.save_current.connect(self.add_to_names)
         self.watch.saved_changed.connect(lambda: self._show_saved_state() if self.data else None)
         dock.setWidget(self.watch)
         dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)   # no close button
@@ -913,6 +1001,8 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "Load failed", msg)
 
     def on_loaded(self, data: CompanyData):
+        if self.data is not None:
+            self._flush_pending()   # pending typing belongs to the company being closed
         self.data = data
         self.setWindowTitle(f"ValueWorkbench — {data.ticker or data.cik}")
         self.h_ticker.setText(data.ticker or data.cik)
@@ -920,7 +1010,8 @@ class MainWindow(QMainWindow):
         st = data.statements
         ltm = st.ltm_end.date().isoformat() if st.ltm_end is not None else "—"
         cached = "  ·  from cache" if data.from_cache else ""
-        self.h_meta.setText(f"CIK {data.cik}  ·  LTM to {ltm}  ·  SEC data {data.fetched_at[:10]}{cached}  ·  $mm")
+        self.h_meta.setText(f"CIK {data.cik}  ·  LTM to {ltm}\nSEC data {data.fetched_at[:10]}{cached}  ·  $mm")
+        self.h_meta.setMinimumWidth(self.h_meta.sizeHint().width())
         self.h_meta.setToolTip(f"SEC data fetched {data.fetched_at[:16]} UTC")
         self.statusBar().showMessage("Loaded.")
         self.market = None
@@ -1121,7 +1212,14 @@ class MainWindow(QMainWindow):
         res = self.model.result
         return res.capital.get("ke") if res else None
 
+    def _show_too_hard(self, body: dict | None):
+        g = (body or {}).get("gate") or {}
+        self.h_hard.setVisible(bool(g.get("too_hard")))
+        self.h_hard.setToolTip("You marked this too hard on Where to Care" +
+                               (f": {g['too_hard_why']}" if g.get("too_hard_why") else "") + ". Click to see it.")
+
     def _save_wtc(self, body: dict):
+        self._show_too_hard(body)
         if self.data:
             self.store.save_assumptions(self.data.cik, "where_to_care", body)
             self._refresh_versions("where_to_care")
@@ -1206,6 +1304,7 @@ class MainWindow(QMainWindow):
         self.mgmt.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "management"),
                            self.buffett.result, self.data.filings,
                            self.model.result.history if self.model.result else [], facts=self.data.facts)
+        self._show_too_hard(self.store.load_assumptions(self.data.cik, "where_to_care"))
         self.wtc.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "where_to_care"),
                           self.data.segments, self._ke())
         self.wtc.set_versions(self.store.versions(self.data.cik, "where_to_care"))

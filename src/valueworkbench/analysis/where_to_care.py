@@ -33,6 +33,7 @@ class WtcInputs:
     incr_margin: float | None = None     # None = suggested
     use_avg_margin: bool = False
     note: str = ""
+    gate: dict = field(default_factory=dict)   # your "too hard?" answers (see GATE_EDGES); never locks anything
 
     def body(self) -> dict:
         return asdict(self)
@@ -41,6 +42,24 @@ class WtcInputs:
     def from_body(cls, body: dict | None) -> "WtcInputs":
         body = body or {}
         return cls(**{k: v for k, v in body.items() if k in cls.__dataclass_fields__})
+
+
+GATE_UNDERSTAND = [("", "Not answered"), ("yes", "Yes"), ("unsure", "Not sure"), ("no", "No")]
+GATE_EDGES = [("forecast", "Forecast: my critical factors beat the Street's view"),
+              ("horizon", "Time horizon: I can wait longer than the market"),
+              ("price", "Price: it's cheap for what it is")]
+
+
+def gate_summary(gate: dict | None) -> str:
+    """One line for Summary / Overview: your own answers, restated."""
+    g = gate or {}
+    if g.get("too_hard"):
+        return "Too hard" + (f": {g['too_hard_why'].strip()}" if (g.get("too_hard_why") or "").strip() else "")
+    u = dict(GATE_UNDERSTAND).get(g.get("understand") or "", "Not answered")
+    edges = [k for k, _ in GATE_EDGES if k in (g.get("edges") or [])]
+    names = {"forecast": "forecast", "horizon": "time horizon", "price": "price"}
+    e = ", ".join(names[k] for k in edges) or "none named yet"
+    return f"Understand it 10 years out: {u}. Edge: {e}."
 
 
 @dataclass

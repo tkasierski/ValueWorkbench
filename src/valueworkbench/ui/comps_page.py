@@ -10,7 +10,7 @@ import statistics
 from PySide6.QtCore import QObject, QPointF, QRectF, QThread, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QSizePolicy, QTableWidgetItem,
+    QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QSizePolicy, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -20,6 +20,8 @@ from .buffett_page import card
 from .panels import PanelPage
 
 CV_COLOR = {"tight": theme.ACCENT, "moderate": theme.AMBER, "wide": theme.RED}
+IFRS_BG = "#3a3312"     # yellow tint on IFRS (20-F / 40-F) peers' rows
+IFRS_FG = "#f2d464"
 STAT_ROWS = [("Mean", "mean"), ("Median", "median"), ("High", "high"), ("Low", "low"),
              ("Coeff. of variation", "cv")]
 
@@ -93,13 +95,29 @@ class CompsPage(PanelPage):
 
         # guideline table
         gc, gl = card()
+        gb = QHBoxLayout()
+        self.ifrs_box = QCheckBox("Leave IFRS peers out of peer stats")
+        self.ifrs_box.setChecked(True)
+        self.ifrs_box.setToolTip(
+            "On by default, so US GAAP and IFRS numbers aren't blindly mixed. Peers whose accounting differs from "
+            "the subject's (IFRS 20-F / 40-F filers for a US company) still show, tinted yellow, but are left out "
+            "of the mean, median, high / low, percentiles and CV here, the implied values and the trend median.\n"
+            "Why: IFRS 16 puts lease costs below EBITDA (EV / EBITDA and EV / EBIT look cheaper), their LTM is the "
+            "last fiscal year (no 10-Q), and figures are in their reporting currency. Saved with this company.")
+        self.ifrs_box.toggled.connect(self._ifrs_toggled)
+        gb.addWidget(self.ifrs_box)
+        self.ifrs_note = QLabel("")
+        self.ifrs_note.setStyleSheet(f"color: {IFRS_FG};")
+        gb.addWidget(self.ifrs_note)
+        gb.addStretch()
+        gl.addLayout(gb)
         self.g_table = grid.table()
         gl.addWidget(self.g_table, 1)
         gl.addWidget(grid.note(
             "LTM figures from each company's filings; current prices. Stats exclude the subject. Coefficient of "
             "variation = standard deviation / mean across peers: green under 0.25 (peers agree, the multiple is a "
-            "reliable yardstick), amber 0.25-0.5, red above 0.5 (the median hides a wide spread). IFRS filers "
-            "(20-F/40-F) have no US GAAP data and can't be pulled."))
+            "reliable yardstick), amber 0.25-0.5, red above 0.5 (the median hides a wide spread). Yellow rows are "
+            "IFRS filers (20-F / 40-F): hover the name for currency, LTM and lease notes."))
         p_g = self.add_panel("guideline", "GUIDELINE PUBLIC COMPANIES", gc, right_of=p_peers)
 
         # implied values
@@ -240,6 +258,9 @@ class CompsPage(PanelPage):
         self._loading_imp = True
         self.i_basis.setCurrentIndex(max(self.i_basis.findData(self.set.basis), 0))
         self.i_stat.setCurrentIndex(max(self.i_stat.findData(self.set.stat), 0))
+        self.ifrs_box.setChecked(self.set.exclude_ifrs)
+        other = "US GAAP" if C.is_ifrs(statements) else "IFRS"
+        self.ifrs_box.setText(f"Leave {other} peers out of peer stats")
         self._loading_imp = False
         self._refresh_list()
         self._render_txns()
@@ -293,6 +314,10 @@ class CompsPage(PanelPage):
             if p is not None and p.error:
                 it.setForeground(theme_brush(theme.RED))
                 it.setToolTip(p.error)
+            elif p is not None and C.basis_tip(p.statements):
+                it.setBackground(theme_brush(IFRS_BG))
+                it.setForeground(theme_brush(IFRS_FG))
+                it.setToolTip(C.basis_tip(p.statements))
             elif p is None:
                 it.setForeground(theme_brush(theme.MUTED))
                 it.setToolTip("Loading…")
@@ -329,34 +354,71 @@ class CompsPage(PanelPage):
 
     # ----- rows -----
     def _rows(self):
+        """[(ticker, 'subject' | 'peer', peer_row dict)]; each row also carries '_st' (its statements) and
+        '_out' (True when left out of the peer stats: accounting differs from the subject's)."""
         from .. import market
         out = []
+        subj_st = self.subject[1] if self.subject else None
         if self.subject and self.subject[1] is not None:
             t, st, price, beta = self.subject
-            out.append((t, "subject", C.peer_row(st, price, beta)))
+            r = C.peer_row(st, price, beta)
+            r["_st"], r["_out"] = st, False
+            out.append((t, "subject", r))
         for t in self.set.peers:
             p = self.cache.get(t)
             if p is None or p.statements is None:
                 continue
             price = p.market.price if p.market else None
-            out.append((t, "peer", C.peer_row(p.statements, price, market.five_year_beta(p.market))))
+            r = C.peer_row(p.statements, price, market.five_year_beta(p.market))
+            r["_st"], r["_out"] = p.statements, C.left_out(p.statements, subj_st, self.set.exclude_ifrs)
+            out.append((t, "peer", r))
         return out
+
+    def _stat_peers(self, rows=None) -> list[dict]:
+        """Peer rows that count in the statistics (left-out IFRS peers dropped)."""
+        rows = self._rows() if rows is None else rows
+        return [r for _t, kind, r in rows if kind == "peer" and not r.get("_out")]
+
+    def _ifrs_toggled(self, on):
+        if self._loading_imp:
+            return
+        self.set.exclude_ifrs = bool(on)
+        self._save()
+        self.render()
 
     def render(self):
         rows = self._rows()
-        peers = [r for _, kind, r in rows if kind == "peer"]
+        peers = self._stat_peers(rows)
         metrics = C.PEER_METRICS
-        labels = [t + ("  (subject)" if kind == "subject" else "") for t, kind, _ in rows] + [s[0] for s in STAT_ROWS]
+        flagged = [t for t, kind, r in rows if C.basis_tip(r.get("_st"))]
+        n_out = sum(1 for _t, kind, r in rows if r.get("_out"))
+        self.ifrs_note.setText(f"{n_out} left out of the stats" if n_out else
+                               (f"{len(flagged)} flagged, included in the stats" if flagged else ""))
+        labels = [t + ("  (subject)" if kind == "subject" else "") + (f"  ({r.get('accounting')})"
+                                                                     if C.basis_tip(r.get("_st")) else "")
+                  for t, kind, r in rows] + [s[0] for s in STAT_ROWS]
         grid.reset(self.g_table, labels, [m[0] for m in metrics])
         stats = {m[1]: C.stats([r.get(m[1]) for r in peers]) for m in metrics}
         for i, (_t, kind, r) in enumerate(rows):
+            tip = C.basis_tip(r.get("_st"))
             for j, (_l, key, k, _mult) in enumerate(metrics):
-                self.g_table.setItem(i, j, grid.item(grid.fmt(r.get(key), k), self.mono,
-                                                     color=theme.ACCENT if kind == "subject" else None))
+                it = grid.item(grid.fmt(r.get(key), k), self.mono,
+                               color=theme.ACCENT if kind == "subject" else (theme.MUTED if r.get("_out") else None),
+                               tip=tip)
+                if tip:
+                    it.setBackground(theme_brush(IFRS_BG))
+                self.g_table.setItem(i, j, it)
+            head = self.g_table.verticalHeaderItem(i)
             if kind == "subject":
-                self.g_table.verticalHeaderItem(i).setForeground(theme_brush(theme.ACCENT))
+                head.setForeground(theme_brush(theme.ACCENT))
             else:
-                self.g_table.verticalHeaderItem(i).setToolTip(f"LTM period: {r.get('period')}")
+                head.setToolTip(f"LTM period: {r.get('period')}")
+            if tip:
+                head.setForeground(theme_brush(IFRS_FG))
+                status = ("Left out of the peer stats and implied values (setting above)." if r.get("_out")
+                          else ("Included in the peer stats." if kind == "peer" else "Subject."))
+                head.setToolTip(f"LTM period: {r.get('period')}\n{status}\n\n{tip}" +
+                                (f"\n{r['note']}" if r.get("note") else ""))
         base = len(rows)
         for si, (_label, skey) in enumerate(STAT_ROWS):
             self.g_table.verticalHeaderItem(base + si).setForeground(theme_brush(theme.AMBER))
@@ -380,8 +442,7 @@ class CompsPage(PanelPage):
         if not (self.subject and self.subject[1] is not None):
             return [], []
         if stats is None:
-            peers = [r for _t, kind, r in self._rows() if kind == "peer"]
-            stats = {k: C.stats([p.get(k) for p in peers]) for k in C.IMPLIED}
+            stats = C.peer_stats(self._stat_peers(), C.IMPLIED)
         names = {m[1]: m[0] for m in C.PEER_METRICS}
         st, price, sset = self.subject[1], self.subject[2], self.set
         norm = {C.IMPLIED[k][0]: v for k, v in sset.normalized_raw().items()}
@@ -566,6 +627,9 @@ class CompsPage(PanelPage):
         subj, peers = self._trend_inputs()
         series = ([(self.subject[0] + "  (subject)", subj)] if self.subject and self.subject[1] is not None else []) \
             + list(peers.items())
+        sts = {t: self.cache[t].statements for t in peers if t in self.cache}
+        if self.subject and self.subject[1] is not None:
+            sts[self.subject[0] + "  (subject)"] = self.subject[1]
         years = sorted({C.fiscal_year(lab) for _n, h in series for lab in h if lab != C.LTM})[-10:]
         grid.reset(self.h_table, [n for n, _ in series], years + [C.LTM, "CV"])
         self.h_table.horizontalHeaderItem(len(years)).setToolTip(
@@ -587,15 +651,29 @@ class CompsPage(PanelPage):
                                                               color=CV_COLOR.get(C.cv_word(cv))))
             if "(subject)" in n:
                 self.h_table.verticalHeaderItem(i).setForeground(theme_brush(theme.ACCENT))
+            tip = C.basis_tip(sts.get(n))
+            if tip:
+                self.h_table.verticalHeaderItem(i).setForeground(theme_brush(IFRS_FG))
+                self.h_table.verticalHeaderItem(i).setToolTip(tip)
+                for j in range(len(years) + 2):
+                    it = self.h_table.item(i, j)
+                    if it is not None:
+                        it.setBackground(theme_brush(IFRS_BG))
+                        if not it.toolTip():
+                            it.setToolTip(tip)
         theme.fit_columns(self.h_table)
 
-    def _trend_inputs(self):
-        """History dicts (fiscal years + LTM at the current price) for the subject and each loaded peer."""
+    def _trend_inputs(self, stats_only: bool = False):
+        """History dicts (fiscal years + LTM at the current price) for the subject and each loaded peer.
+        stats_only: drop the peers left out of the peer stats (the trend median uses this)."""
         subj = C.history(self.subject[1], self._subject_md(), ltm=True, price=self.subject[2]) \
             if self.subject and self.subject[1] is not None else {}
         peers = {}
+        subj_st = self.subject[1] if self.subject else None
         for t in self.set.peers:
             p = self.cache.get(t)
+            if stats_only and p is not None and C.left_out(p.statements, subj_st, self.set.exclude_ifrs):
+                continue
             if p is not None and p.statements is not None:
                 peers[t] = C.history(p.statements, p.market, ltm=True,
                                      price=p.market.price if p.market else None)
@@ -604,10 +682,14 @@ class CompsPage(PanelPage):
     def render_trends(self, *_):
         key = self.r_metric.currentData()
         label, kind = next((l, k) for l, kk, k in C.HISTORY_METRICS if kk == key)
-        subj, peers = self._trend_inputs()
+        subj, peers = self._trend_inputs(stats_only=True)
         tr = C.trends(subj, peers, key, years=11) if peers else {"rows": [], "summary": {"years": 0}}
         rows = tr["rows"]
-        self.r_summary.setText(trend_sentence(label, kind, tr["summary"], len(peers)))
+        n_out = sum(1 for t in self.set.peers if t in self.cache and C.left_out(
+            self.cache[t].statements, self.subject[1] if self.subject else None, self.set.exclude_ifrs))
+        self.r_summary.setText(trend_sentence(label, kind, tr["summary"], len(peers))
+                               + (f" {n_out} peer{'s' if n_out != 1 else ''} with different accounting (IFRS vs "
+                                  "US GAAP) left out of the median." if n_out else ""))
         name = self.subject[0] if self.subject else "Subject"
         self.r_chart.set_data(rows, kind, name)
         cols = [r["year"] for r in rows]

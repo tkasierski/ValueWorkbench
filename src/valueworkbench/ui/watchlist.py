@@ -65,8 +65,9 @@ class Watchlist(QWidget):
         self.table.customContextMenuRequested.connect(self._menu)
         lay.addWidget(self.table, 1)
         row = QHBoxLayout()
-        self.save_btn = QPushButton("+ Save current")
-        self.save_btn.setToolTip("Add the company you have open to this list")
+        self.save_btn = QPushButton("+ Add to Names")
+        self.save_btn.setToolTip("Add the company you have open to this list. (Your work saves on its own; "
+                                 "click Saved at the top to check.)")
         self.save_btn.clicked.connect(self.save_current.emit)
         row.addWidget(self.save_btn)
         b = QPushButton("Refresh prices")
@@ -135,7 +136,7 @@ class Watchlist(QWidget):
                     f = it.font()
                     f.setItalic(True)
                     it.setFont(f)
-                    it.setToolTip("Open now but not saved: click + Save current (or ☆ in the header) to keep it here")
+                    it.setToolTip("Open now but not saved: click + Add to Names (or ☆ in the header) to keep it here")
                 if s["at_buy"]:
                     it.setBackground(QBrush(QColor(theme.ACCENT_DIM)))
                     it.setToolTip(it.toolTip() + "\nAt or below your buy target")

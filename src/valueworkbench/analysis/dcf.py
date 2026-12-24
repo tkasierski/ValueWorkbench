@@ -13,7 +13,8 @@ Forecast, year t = 1..10 from the LTM date:
   revenue      Growth method: yr 1 growth, yrs 2-5 growth, then a straight fade to terminal
                growth by yr 10.  TAM method: TAM x (1+TAM growth)^t x market share, with share
                moving straight from today's to your yr-10 target.
-  op. margin   from yr-1 margin to target margin by the year you choose, flat after
+  op. margin   from yr-1 margin to target margin by the year you choose, flat after; any single
+               year you type yourself replaces that year only
   tax rate     yrs 1-5 effective rate, then fades to the marginal rate by yr 10
   reinvestment change in revenue / sales-to-capital (yrs 1-5 and 6-10 ratios)
   FCFF         NOPAT - reinvestment;  invested capital rolls forward by reinvestment
@@ -97,6 +98,7 @@ class ModelAssumptions:
     kd_yours: bool = False                # True once you type your own pre-tax cost of debt
     marginal_tax: float = 0.21
     overrides: dict = field(default_factory=dict)   # driver key -> value (blank = suggested)
+    margin_by_year: dict = field(default_factory=dict)  # "t" -> your operating margin for that year only
     stages: int = 2                       # 2: Gordon terminal value; 3: fade then no-value-added perpetuity
     note: str = ""
 
@@ -302,6 +304,9 @@ def compute(st: StatementSet, a: ModelAssumptions, beta_hint: float | None = Non
             rev = prev_rev * (1 + g)
         my = int(act["margin_year"] or 5)
         m = act["margin_target"] if t >= my else act["margin_y1"] + (act["margin_target"] - act["margin_y1"]) * (t - 1) / max(my - 1, 1)
+        m_yours = (a.margin_by_year or {}).get(str(t))
+        if m_yours is not None:
+            m = m_yours
         tax = act["tax_y1_5"] if t <= 5 else act["tax_y1_5"] + (a.marginal_tax - act["tax_y1_5"]) * (t - 5) / 5
         ebit = rev * m
         nopat = ebit * (1 - tax)
