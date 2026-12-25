@@ -42,6 +42,7 @@ COLUMNS = {
     "deletions": ("tbl", "ident", "created_at"),
 }
 DOC_ID = ("cik", "title", "kind", "source", "added_at")
+AUTO = ("updated", "price")
 _MISSING = object()
 
 
@@ -61,7 +62,7 @@ def merge3(base, old, new, clash: Clash | None = None, path: str = ""):
         b = base if isinstance(base, dict) else {}
         out = {}
         for k in list(new) + [k for k in old if k not in new]:
-            if k.startswith("_") or k == "updated":              # worked out by the app, not typed by you
+            if k.startswith("_") or k in AUTO:                   # filled in by the app, not typed by you
                 v = new.get(k, _MISSING)
             else:
                 v = merge3(b.get(k, _MISSING), old.get(k, _MISSING), new.get(k, _MISSING), clash, f"{path}/{k}")
@@ -230,7 +231,7 @@ def _merge(store, rows, companies, peer, seen, full, out):
         us = ours.get(k)
         if us and us[1] != them[1]:
             old, new = sorted((us, them), key=lambda x: x[0])
-            b = json.loads(base[k][1]) if k in base else None
+            b = json.loads(base[k][1]) if k in base else _untouched(analysis)
             o, n, clash = json.loads(old[1]), json.loads(new[1]), Clash()
             both = merge_notes(b, o, n, clash) if analysis == "notes" else merge3(b, o, n, clash)
             if both != n:
@@ -296,6 +297,15 @@ def _merge(store, rows, companies, peer, seen, full, out):
             if identity(**dict(zip(names, vals))) == ident:
                 db.execute(f"DELETE FROM {t} WHERE id=?", (i,))
                 out.changed.add((want["cik"], want.get("analysis", t)))
+
+
+def _untouched(analysis: str) -> dict | None:
+    """What a page saves by itself the first time it opens. With no shared copy to compare against, this is the
+    starting point: defaults saved a minute ago must not beat work you did last week."""
+    if analysis == "buffett":
+        from .analysis.buffett import BuffettAssumptions
+        return BuffettAssumptions().to_dict()
+    return None
 
 
 def _add(store, cik, analysis, body):

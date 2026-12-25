@@ -87,6 +87,18 @@ def test_edits_on_both_sides_are_combined(pair):
     assert kept[0]["kd"] == 5 and "both devices" in kept[0]["_version_note"]
 
 
+def test_defaults_never_beat_real_work(pair):
+    """Opening a company saves the Buffett page with its defaults and today's price, before the first sync."""
+    from valueworkbench.analysis.buffett import BuffettAssumptions
+    pc, web = pair
+    pc.save_assumptions("1", "buffett", dict(BuffettAssumptions().to_dict(), growth=.04, price=10.0))
+    web.save_assumptions("1", "buffett", dict(BuffettAssumptions().to_dict(), price=11.0))
+    m, _ = Pipe(pc, web).go()
+    b = web.load_assumptions("1", "buffett")
+    assert b == pc.load_assumptions("1", "buffett") and (b["growth"], b["price"]) == (.04, 11.0)
+    assert not m.clashes
+
+
 def test_notes_keep_the_lines_of_both(pair):
     pc, web = pair
     pipe = Pipe(pc, web)
