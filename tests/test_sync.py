@@ -1,6 +1,7 @@
 """Two databases, one set of work: the merge itself, then the real server and client talking over http."""
 import json
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -136,7 +137,8 @@ def test_deletions_travel(pair, tmp_path):
     pc.save_assumptions("1", "model", {"g": 2})
     pc.add_document("1", "C:\\lib\\1\\memo.pdf", "memo", "file", "C:\\memo.pdf", "", "text")
     pipe.go()
-    assert web.documents("1")[0]["path"].endswith("memo.pdf") and "C:" not in web.documents("1")[0]["path"]
+    from valueworkbench.library import folder
+    assert Path(web.documents("1")[0]["path"]) == folder("1") / "memo.pdf"      # its own folder, not the PC's
     vid = [b for k, _, b in web.versions("1", "model") if k == "saved"][0]["_version_ids"][0]
     assert web.delete_version("1", "model", vid)
     web.remove_document(web.documents("1")[0]["id"])
