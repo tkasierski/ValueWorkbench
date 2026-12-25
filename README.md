@@ -54,6 +54,10 @@ this from any tool that pulls its data.
 To build a standalone `.exe`, run `build_exe.bat`. It writes
 `dist\ValueWorkbench\ValueWorkbench.exe`.
 
+## Use it in a browser (iPad, travel)
+
+The same app can also run on a small cloud server and sync with this one. See [docs/browser.md](docs/browser.md).
+
 ## Where data lives
 
 `%APPDATA%\ValueWorkbench\` contains:

@@ -241,6 +241,7 @@ textarea.ce { min-height: 90px; min-width: 240px; }
 .login .btn { padding: 11px; }
 .login p { color: var(--red); min-height: 1.4em; margin: 0; }
 
+@media (max-width: 1500px) { .o-Brand { display: none; } }
 /* ---- iPad, phone: names and side panels slide over; bigger targets ---- */
 @media (max-width: 1299px) {
   .side.left { position: fixed; z-index: 40; inset: 0 auto 0 0; width: min(320px, 88vw); transform: translateX(-102%); transition: transform .18s;
@@ -251,7 +252,6 @@ textarea.ce { min-height: 90px; min-width: 240px; }
   .right-open .side.right { transform: none; }
   .has-right .menu-right { display: block; }
   .names-open .shade, .right-open .shade { display: block; position: fixed; inset: 0; z-index: 39; background: rgba(0, 0, 0, .5); }
-  .o-Brand { display: none; }
 }
 @media (pointer: coarse) {
   .btn { padding: 8px 13px; min-height: 37px; }

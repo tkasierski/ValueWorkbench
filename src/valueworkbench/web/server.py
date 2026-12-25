@@ -13,14 +13,18 @@ Settings (environment variables):
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import gc
 import json
 import mimetypes
 import os
 import re
 import secrets
+import shutil
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
@@ -254,16 +258,49 @@ def serve(hub: Hub, app, host: str, port: int):
     return server
 
 
+def still_missing() -> list[str]:
+    """What the host still needs before the app can run, as steps to follow."""
+    from .auth import MIN_LENGTH
+    out = []
+    if len(os.environ.get("VWB_PASSWORD", "")) < MIN_LENGTH:
+        out.append(f"Add a variable named VWB_PASSWORD: the password you'll sign in with, at least {MIN_LENGTH} characters.")
+    if os.environ.get("RAILWAY_PROJECT_ID") and not os.environ.get("RAILWAY_VOLUME_MOUNT_PATH"):
+        out.append("Attach a volume with the mount path /data. Without one, every update would erase your work.")
+    return out
+
+
+def serve_steps(steps: list[str], host: str, port: int) -> int:
+    """Instead of crashing over and over, say what's missing. The host restarts us once it's added."""
+    import uvicorn
+    items = "".join(f"<li>{s}</li>" for s in steps)
+    page = ("<!DOCTYPE html><meta name=viewport content='width=device-width'><title>Almost there</title>"
+            "<style>body{background:#0a0b0d;color:#e8eaed;font:17px/1.6 system-ui;max-width:34em;margin:12vh auto;padding:0 20px}"
+            f"h1{{color:#3ddc84}}</style><h1>Almost there</h1><p>The server is running. It still needs:</p><ol>{items}</ol>"
+            "<p>Then deploy again and reload this page.</p>").encode()
+
+    async def app(scope, _receive, send):
+        if scope["type"] != "http":
+            return
+        await send({"type": "http.response.start", "status": 200, "headers": [
+            (b"content-type", b"text/html; charset=utf-8"), (b"cache-control", b"no-store")]})
+        await send({"type": "http.response.body", "body": page})
+    print("Waiting for: " + " ".join(steps), flush=True)
+    uvicorn.run(app, host=host, port=port, log_level="warning", lifespan="off", server_header=False)
+    return 0
+
+
 def main() -> int:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    if os.environ.get("RAILWAY_VOLUME_MOUNT_PATH"):         # wherever the volume was put, that's what survives
+        os.environ["VALUEWORKBENCH_HOME"] = os.environ["RAILWAY_VOLUME_MOUNT_PATH"]
+    host, port = os.environ.get("VWB_HOST", "0.0.0.0"), int(os.environ.get("PORT", "8765"))
+    steps = still_missing()
+    if steps:
+        return serve_steps(steps, host, port)
     from ..config import Settings, data_dir
     from .auth import Auth
     root = data_dir()
-    try:
-        auth = Auth(os.environ.get("VWB_PASSWORD", ""), root)
-    except ValueError as e:
-        print(f"Set VWB_PASSWORD before starting the browser version. {e}", file=sys.stderr)
-        return 2
+    auth = Auth(os.environ["VWB_PASSWORD"], root)
     settings = Settings.load()
     if not settings.sec_user_agent and os.environ.get("VWB_SEC_USER_AGENT"):
         settings.sec_user_agent = os.environ["VWB_SEC_USER_AGENT"].strip()
@@ -283,11 +320,14 @@ def main() -> int:
     theme.apply(app)
 
     hub = Hub()
-    port = int(os.environ.get("PORT", "8765"))
-    uploads = root / "uploads"
+    uploads = root / "uploads"                 # files on their way into the library; leftovers aren't needed
+    shutil.rmtree(uploads, ignore_errors=True)
     uploads.mkdir(exist_ok=True)
+    for old in (root / "exports").glob("*"):   # workbooks you've already downloaded
+        if old.is_file() and time.time() - old.stat().st_mtime > 7 * 86400:
+            old.unlink()
     server = serve(hub, build_app(hub, auth, uploads, secure=os.environ.get("VWB_INSECURE_COOKIE") != "1"),
-                   os.environ.get("VWB_HOST", "0.0.0.0"), port)
+                   host, port)
 
     # The first-run Settings box would block start-up here; it opens once the page can show it.
     ask = MainWindow.open_settings
@@ -333,6 +373,23 @@ def main() -> int:
         last = win.store.companies()
         if last and last[0][1]:
             QTimer.singleShot(0, lambda: win.open_ticker(last[0][1]))
+
+    tidied = [None]
+
+    def tidy():
+        """Give the memory used while loading a company back to the server (it's billed by the minute)."""
+        t = win._thread
+        if win.data is tidied[0] or (t is not None and t.isRunning()):
+            return
+        tidied[0] = win.data
+        gc.collect()
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except (OSError, AttributeError):      # not Linux
+            pass
+    broom = QTimer()
+    broom.timeout.connect(tidy)
+    broom.start(15_000)
 
     def stop(*_):
         QTimer.singleShot(0, lambda: (win.close(), app.quit()))
