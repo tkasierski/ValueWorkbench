@@ -491,7 +491,9 @@ class MainWindow(QMainWindow):
         if saved:
             self.restoreState(saved, LAYOUT_VERSION)
         self.findChild(QDockWidget, "NamesDock").show()       # can't be closed; never restore it hidden
-        self._fin_dock_state, self._on_fin = {}, True
+        # Start with all three shown on FINANCIALS. (Reading their state here always said "hidden": the window
+        # isn't on screen yet, so they never came up on that tab.)
+        self._fin_dock_state, self._on_fin = {}, False
         self._fin_docks(False)
         self.statusBar().showMessage("Ctrl+K: ticker or CIK   |   Right-click a number to override it   |   Values in $mm except per share")
         self.store.listeners.append(self._on_saved)
