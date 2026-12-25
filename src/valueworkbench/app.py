@@ -25,6 +25,8 @@ def main() -> int:
     theme.apply(app)
     win = MainWindow()
     win.show()
+    from .ui.syncer import Syncer
+    win.syncer = Syncer(win)
     return app.exec()
 
 
