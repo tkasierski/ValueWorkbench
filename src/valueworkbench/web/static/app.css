@@ -60,7 +60,7 @@ body.busy::before, body.loading::before { animation: load 1.4s ease-in-out infin
 .o-Header { padding: 10px 14px 4px; }
 .o-Header > .row { gap: 10px !important; align-items: center; }
 .o-Header .lab { white-space: pre; }
-.o-Ticker { font-size: 27px; font-weight: 700; line-height: 1.1; }
+.o-Ticker { flex-shrink: 0; white-space: nowrap; font-size: 27px; font-weight: 700; line-height: 1.1; }
 .o-CompanyName { font-size: 15px; color: var(--muted); }
 .o-Meta { color: var(--faint); }
 .o-HeaderPrice { font-weight: 600; font-size: 19px !important; }
@@ -148,7 +148,7 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; m
   .split.r { display: flex; gap: 14px; align-items: flex-start; }
   .split.r > .cell { flex: var(--f) 1 0; }
 }
-@media (min-width: 1080px) and (max-width: 1360px) {
+@media (min-width: 1080px) and (max-width: 1640px) {
   .split.r { flex-wrap: wrap; }
   .split.r > .cell { flex: var(--f) 1 390px; }
 }

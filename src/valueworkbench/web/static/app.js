@@ -94,6 +94,7 @@ function patch(m) {
     if (app.firstChild !== main) app.replaceChildren(main);
     drawTops();
   }
+  chrome();
 }
 
 /* ---------- building ---------- */
@@ -379,7 +380,6 @@ const DRAW = {
     document.body.classList.toggle("has-right", d.right.length > 0);
     st.firstChild.textContent = d.st;
     document.body.classList.toggle("loading", !!d.busy);
-    chrome();
   },
 };
 
