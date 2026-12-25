@@ -139,6 +139,9 @@ class SettingsDialog(QDialog):
         form.addRow(self.bk_on)
         form.addRow("Backup folder", row)
         form.addRow(self.bk_note)
+        self.syncer = getattr(parent, "syncer", None)
+        if self.syncer is not None:
+            self._browser_section(form)
         from ..config import data_dir
         where = QLabel(f"Saved once, remembered every time. Your settings and work live in {data_dir()}")
         where.setObjectName("Meta")
@@ -148,6 +151,79 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+
+    def _browser_section(self, form):
+        """Link this PC to your browser version (docs/browser.md)."""
+        self.web_url = QLineEdit(self.syncer.link.url)
+        self.web_url.setPlaceholderText("https://your-app.up.railway.app   (leave empty if you don't use it)")
+        self.web_pw = QLineEdit()
+        self.web_pw.setEchoMode(QLineEdit.Password)
+        self.web_pw.setPlaceholderText("The password you set on the server")
+        self.web_pw.returnPressed.connect(self._web_connect)
+        self.web_go = QPushButton()
+        self.web_go.clicked.connect(self._web_connect)
+        self.web_off = QPushButton("Disconnect")
+        self.web_off.clicked.connect(self._web_disconnect)
+        for b in (self.web_go, self.web_off):
+            b.setAutoDefault(False)
+        self.web_note = QLabel()
+        self.web_note.setObjectName("Meta")
+        self.web_note.setWordWrap(True)
+        row = QHBoxLayout()
+        row.addWidget(self.web_pw, 1)
+        row.addWidget(self.web_go)
+        row.addWidget(self.web_off)
+        form.addRow("Browser version", self.web_url)
+        form.addRow("Its password", row)
+        form.addRow(self.web_note)
+        self.syncer.status.connect(self._web_state)
+        self._web_state()
+
+    def _web_state(self, *_):
+        on = self.syncer.link.on
+        self.web_go.setText("Sync now" if on else "Connect")
+        self.web_off.setVisible(on)
+        self.web_url.setReadOnly(on)
+        self.web_pw.setVisible(not on)
+        last = self.syncer.link.last
+        if last:
+            from datetime import datetime
+            last = datetime.fromisoformat(last).astimezone().strftime("%b %d, %I:%M %p").replace(" 0", " ")
+        self.web_note.setText(self.syncer.text or (
+            f"Connected. Last synced {last or 'never'}. Syncs on its own when you open, save, come back or close." if on
+            else "Connect to share your work with the browser version. Your work stays on this PC too."))
+
+    def _web_connect(self):
+        from ..sync import SyncError, clean_address
+        if self.syncer.link.on:
+            self.syncer.start()
+            return
+        try:
+            url = clean_address(self.web_url.text())
+        except SyncError as e:
+            self.web_note.setText(str(e))
+            return
+        if not url or not self.web_pw.text():
+            self.web_note.setText("Enter the web address and the password.")
+            return
+        self.web_url.setText(url)
+        self.web_go.setEnabled(False)
+        self.web_note.setText("Connecting… (up to a minute if the server is asleep)")
+
+        def done(err):
+            try:
+                self.web_go.setEnabled(True)
+                self.web_pw.clear()
+                self._web_state()
+                if err:
+                    self.web_note.setText(err)
+            except RuntimeError:                 # Settings was closed meanwhile
+                pass
+        self.syncer.connect_to(url, self.web_pw.text(), done)
+
+    def _web_disconnect(self):
+        self.syncer.disconnect_from()
+        self._web_state()
 
     def accept(self):
         if "@" not in self.ua.text():
@@ -317,6 +393,7 @@ class MainWindow(QMainWindow):
         self.data: CompanyData | None = None
         self.items = by_key()
         self._thread: QThread | None = None
+        self.syncer = None                       # the desktop app sets this (app.py): sync with the browser version
         self._col = 1
         self.hide_empty = True
         self.mono = theme.mono_font(10)
@@ -851,6 +928,8 @@ class MainWindow(QMainWindow):
         self._flush_pending()
         self._auto_backup()
         self.save_layouts()
+        if self.syncer is not None:
+            self.syncer.close()
         self.comps.wait()
         self.own.wait()
         for name in ("_thread", "_mthread", "_pthread"):
@@ -1019,13 +1098,7 @@ class MainWindow(QMainWindow):
         self.market = None
         self.h_logo.setPixmap(QPixmap())
         self.h_logo.setText((data.ticker or data.name or "?")[:2].upper())
-        t = self.store.load_assumptions(data.cik, "targets") or {}
-        for box, k in ((self.t_price, "price_target"), (self.t_buy, "buy_target")):
-            box.blockSignals(True)
-            box.setValue(t.get(k) or 0)
-            box.blockSignals(False)
-            box.setEnabled(True)
-        self._show_target_status()
+        self._show_targets()
         self.watch.current = data.cik
         self.watch.reload()
         self._show_saved_state()
@@ -1036,6 +1109,36 @@ class MainWindow(QMainWindow):
         self.overview.set_company(data.statements, saved.get("notes", ""))
         self.refresh_views()
         self.load_market(False)
+
+    def _show_targets(self):
+        t = self.store.load_assumptions(self.data.cik, "targets") or {}
+        for box, k in ((self.t_price, "price_target"), (self.t_buy, "buy_target")):
+            box.blockSignals(True)
+            box.setValue(t.get(k) or 0)
+            box.blockSignals(False)
+            box.setEnabled(True)
+        self._show_target_status()
+
+    def show_synced(self, changed: set, who: str):
+        """Work arrived from your other device: `changed` = (cik, analysis or table). Re-read the open company if
+        it is one of them, so its pages can't save the older copy they still show over the newer one."""
+        if not changed:
+            return
+        here = {what for cik, what in changed if self.data and cik in (self.data.cik, "_global")} - {"companies"}
+        if here:
+            if here & {"overrides", "tag_map"}:
+                rebuild(self.data, self.settings, self.store)
+            self._show_targets()
+            self._show_saved_state()
+            self.overview.set_company(self.data.statements,
+                                      (self.store.load_assumptions(self.data.cik, "overview") or {}).get("notes", ""))
+            self.refresh_views()
+        self.watch.reload()
+        folio = getattr(self, "portfolio", None)
+        if folio is not None and folio.isVisible() and ("_global", "portfolio") in changed:
+            folio.set_body(self.store.load_assumptions("_global", "portfolio"))
+            folio.refresh(fetch=False)
+        self.statusBar().showMessage(f"Updated with your work from {who}.", 8000)
 
     def load_market(self, refresh: bool):
         if not self.data or not self.data.ticker:

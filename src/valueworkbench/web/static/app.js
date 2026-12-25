@@ -246,7 +246,7 @@ const MAKE = {
     }
     const s = el("select", "cb");
     s.addEventListener("pointerdown", () => { if (noteFocus()) noteFlush(); });
-    s.addEventListener("change", () => send({a: "pick", i: id, v: s.selectedIndex}));
+    s.addEventListener("change", () => { if (noteFocus()) noteFlush(); send({a: "pick", i: id, v: s.selectedIndex}); });
     return s;
   },
   in: (id, n) => { const i = el("input", "in"); i.type = n.d.pw ? "password" : n.d.col ? "color" : "text"; i.autocomplete = "off"; i.autocapitalize = n.d.o === "Command" ? "characters" : "sentences"; i.spellcheck = n.d.o !== "Command"; if (n.d.o === "Command") i.enterKeyHint = "go"; wireText(i, id, {live: 300}); return i; },

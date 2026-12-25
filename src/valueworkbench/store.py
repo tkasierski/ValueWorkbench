@@ -6,7 +6,7 @@ number shown months ago can still be traced to exactly what SEC served then.
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -101,22 +101,84 @@ CREATE TABLE IF NOT EXISTS notes (
     body TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS news_edits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cik TEXT NOT NULL,
+    key TEXT NOT NULL,          -- news_items.key
+    body TEXT NOT NULL,         -- the item itself, so another device can show it
+    override TEXT,              -- NULL = edit removed
+    threshold REAL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS deletions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tbl TEXT NOT NULL,
+    ident TEXT NOT NULL,        -- JSON of the columns that identify the deleted row
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS deletions_by_ident ON deletions (tbl, ident);
+CREATE TABLE IF NOT EXISTS sync_meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE INDEX IF NOT EXISTS assumptions_by_key ON assumptions (cik, analysis, created_at);
 """
+
+# Your own work, as opposed to downloads: the tables sync.py shares between the PC and the browser version.
+# Each row carries its origin (the device it came from; NULL = made here). Rows from two devices land in any
+# order, so "latest" always means the latest created_at, never the highest id.
+WORK_TABLES = ("assumptions", "overrides", "tag_map", "notes", "news_edits", "documents", "deletions")
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def identity(**columns) -> str:
+    """How two devices recognise the same version or document (used when one of them is deleted)."""
+    import hashlib
+    import json
+    if columns.get("body") is not None:
+        columns["body"] = hashlib.sha1(columns["body"].encode()).hexdigest()
+    return json.dumps(columns, sort_keys=True)
+
+
 class Store:
     def __init__(self, path: Path | None = None):
         self.path = path or (data_dir() / "workbench.db")
-        self.db = sqlite3.connect(self.path)
+        self.db = sqlite3.connect(self.path, timeout=20)
         self.db.executescript(SCHEMA)
+        for t in WORK_TABLES:
+            if "origin" not in {r[1] for r in self.db.execute(f"PRAGMA table_info({t})")}:
+                try:
+                    self.db.execute(f"ALTER TABLE {t} ADD COLUMN origin TEXT")
+                except sqlite3.OperationalError:      # a loading thread's connection got there first
+                    pass
         self.listeners = []          # called after each save of your work (the "Saved" indicator)
 
     def close(self):
         self.db.close()
+
+    def _stamp(self, table: str, where: str = "", args: tuple = ()) -> str:
+        """Now, but always later than what this row replaces, even if another device's clock runs ahead."""
+        now = datetime.now(timezone.utc)
+        last = self.db.execute(f"SELECT MAX(created_at) FROM {table}" + (f" WHERE {where}" if where else ""),
+                               args).fetchone()[0]
+        if last:
+            try:
+                t = datetime.fromisoformat(last.replace("Z", "+00:00"))
+                now = max(now, (t if t.tzinfo else t.replace(tzinfo=timezone.utc)) + timedelta(milliseconds=1))
+            except ValueError:
+                pass
+        return now.isoformat(timespec="milliseconds")
+
+    def meta(self, key: str, default=None):
+        import json
+        row = self.db.execute("SELECT value FROM sync_meta WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def set_meta(self, key: str, value):
+        import json
+        self.db.execute("INSERT INTO sync_meta (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET "
+                        "value=excluded.value", (key, json.dumps(value)))
+        self.db.commit()
 
     def upsert_company(self, cik: str, ticker: str, name: str):
         self.db.execute(
@@ -157,14 +219,15 @@ class Store:
     def set_override(self, cik: str, line_key: str, period_label: str, value: float | None, note: str = ""):
         self.db.execute(
             "INSERT INTO overrides (cik, line_key, period_label, value, note, created_at) VALUES (?,?,?,?,?,?)",
-            (cik, line_key, period_label, value, note, _now()))
+            (cik, line_key, period_label, value, note, self._stamp("overrides", "cik=?", (cik,))))
         self.db.commit()
         self._notify()
 
     def current_overrides(self, cik: str) -> dict[tuple[str, str], tuple[float, str, str]]:
         """Latest override per (line, period); removed ones (value NULL) are dropped. History stays in the table."""
         rows = self.db.execute(
-            "SELECT line_key, period_label, value, note, created_at FROM overrides WHERE cik=? ORDER BY id", (cik,)
+            "SELECT line_key, period_label, value, note, created_at FROM overrides WHERE cik=? "
+            "ORDER BY created_at, id", (cik,)
         ).fetchall()
         out = {}
         for key, period, value, note, created in rows:
@@ -219,13 +282,14 @@ class Store:
     # ----- your per-company tag mappings -----
     def set_tag_map(self, cik: str, concept: str, line_key: str | None, note: str = ""):
         self.db.execute("INSERT INTO tag_map (cik, concept, line_key, note, created_at) VALUES (?,?,?,?,?)",
-                        (cik, concept, line_key, note, _now()))
+                        (cik, concept, line_key, note, self._stamp("tag_map", "cik=?", (cik,))))
         self.db.commit()
         self._notify()
 
     def tag_map(self, cik: str) -> dict[str, str]:
         out: dict[str, str] = {}
-        for concept, key in self.db.execute("SELECT concept, line_key FROM tag_map WHERE cik=? ORDER BY id", (cik,)):
+        for concept, key in self.db.execute("SELECT concept, line_key FROM tag_map WHERE cik=? "
+                                            "ORDER BY created_at, id", (cik,)):
             if key is None:
                 out.pop(concept, None)
             else:
@@ -239,7 +303,8 @@ class Store:
         if last == body:
             return
         self.db.execute("INSERT INTO assumptions (cik, analysis, body, created_at) VALUES (?,?,?,?)",
-                        (cik, analysis, json.dumps(body, sort_keys=True), _now()))
+                        (cik, analysis, json.dumps(body, sort_keys=True),
+                         self._stamp("assumptions", "cik=? AND analysis=?", (cik, analysis))))
         self.db.commit()
         self._notify()
 
@@ -255,7 +320,8 @@ class Store:
         import json
         snap = dict(body, _version_note=note or "Saved version")
         self.db.execute("INSERT INTO assumptions (cik, analysis, body, created_at) VALUES (?,?,?,?)",
-                        (cik, analysis + ":version", json.dumps(snap, sort_keys=True), _now()))
+                        (cik, analysis + ":version", json.dumps(snap, sort_keys=True),
+                         self._stamp("assumptions", "cik=? AND analysis=?", (cik, analysis + ":version"))))
         self.db.commit()
         self._notify()
 
@@ -269,13 +335,13 @@ class Store:
         import json
         out = []
         for i, c, b in self.db.execute(
-                "SELECT id, created_at, body FROM assumptions WHERE cik=? AND analysis=? ORDER BY id DESC",
-                (cik, analysis + ":version")):
+                "SELECT id, created_at, body FROM assumptions WHERE cik=? AND analysis=? "
+                "ORDER BY created_at DESC, id DESC", (cik, analysis + ":version")):
             out.append(("saved", c, dict(json.loads(b), _version_ids=[i])))
         days: dict[str, tuple] = {}
         latest = None
         for i, c, b in self.db.execute("SELECT id, created_at, body FROM assumptions WHERE cik=? AND analysis=? "
-                                       "ORDER BY id DESC", (cik, analysis)):
+                                       "ORDER BY created_at DESC, id DESC", (cik, analysis)):
             latest = i if latest is None else latest
             day = c[:10]
             if day not in days:
@@ -293,19 +359,27 @@ class Store:
         """Delete one past version: the single assumptions row with this id (a named version or a
         past auto-saved state of this company's analysis). The current working copy (the latest
         state, which load_assumptions returns) is never deleted. Returns True if a row went."""
-        latest = self.db.execute("SELECT MAX(id) FROM assumptions WHERE cik=? AND analysis=?",
-                                 (cik, analysis)).fetchone()[0]
-        if latest is not None and int(version_id) == latest:
+        latest = self.db.execute("SELECT id FROM assumptions WHERE cik=? AND analysis=? "
+                                 "ORDER BY created_at DESC, id DESC LIMIT 1", (cik, analysis)).fetchone()
+        if latest is not None and int(version_id) == latest[0]:
             return False
+        row = self.db.execute("SELECT analysis, created_at, body FROM assumptions WHERE id=? AND cik=? "
+                              "AND analysis IN (?, ?)", (int(version_id), cik, analysis, analysis + ":version")).fetchone()
+        if row:
+            self._bury("assumptions", identity(cik=cik, analysis=row[0], created_at=row[1], body=row[2]))
         cur = self.db.execute("DELETE FROM assumptions WHERE id=? AND cik=? AND analysis IN (?, ?)",
                               (int(version_id), cik, analysis, analysis + ":version"))
         self.db.commit()
         return bool(cur.rowcount)
 
+    def _bury(self, table: str, ident: str):
+        """Remember a deletion, so a synced copy on another device goes too (and doesn't come back)."""
+        self.db.execute("INSERT INTO deletions (tbl, ident, created_at) VALUES (?,?,?)", (table, ident, _now()))
+
     def load_assumptions(self, cik: str, analysis: str) -> dict | None:
         import json
-        row = self.db.execute("SELECT body FROM assumptions WHERE cik=? AND analysis=? ORDER BY id DESC LIMIT 1",
-                              (cik, analysis)).fetchone()
+        row = self.db.execute("SELECT body FROM assumptions WHERE cik=? AND analysis=? "
+                              "ORDER BY created_at DESC, id DESC LIMIT 1", (cik, analysis)).fetchone()
         return json.loads(row[0]) if row else None
 
     def saved_analyses(self, cik: str) -> dict[str, str]:
@@ -319,7 +393,8 @@ class Store:
         return self.db.execute("SELECT cik, ticker, name, updated_at FROM companies ORDER BY updated_at DESC").fetchall()
 
     def add_note(self, cik: str, topic: str, body: str):
-        self.db.execute("INSERT INTO notes (cik, topic, body, created_at) VALUES (?,?,?,?)", (cik, topic, body, _now()))
+        self.db.execute("INSERT INTO notes (cik, topic, body, created_at) VALUES (?,?,?,?)",
+                        (cik, topic, body, self._stamp("notes", "cik=?", (cik,))))
         self.db.commit()
         self._notify()
 
@@ -329,7 +404,7 @@ class Store:
         if topic:
             q += " AND topic=?"
             args.append(topic)
-        return self.db.execute(q + " ORDER BY id", args).fetchall()
+        return self.db.execute(q + " ORDER BY created_at, id", args).fetchall()
 
     # ----- documents library -----
     def add_document(self, cik: str, path: str, title: str, kind: str, source: str, doc_date: str, text: str) -> int:
@@ -352,8 +427,13 @@ class Store:
         return [dict(zip(keys, r)) for r in rows]
 
     def remove_document(self, doc_id: int):
+        row = self.db.execute("SELECT cik, title, kind, source, added_at FROM documents WHERE id = ?",
+                              (doc_id,)).fetchone()
+        if row:
+            self._bury("documents", identity(**dict(zip(("cik", "title", "kind", "source", "added_at"), row))))
         self.db.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
         self.db.commit()
+        self._notify()
 
     def has_document_source(self, cik: str, source: str) -> bool:
         return self.db.execute("SELECT 1 FROM documents WHERE cik = ? AND source = ?", (cik, source)).fetchone() is not None
@@ -384,7 +464,14 @@ class Store:
     def set_news_override(self, cik: str, key: str, override: dict | None, threshold: float | None):
         import json
         ov = {k: v for k, v in (override or {}).items() if k != "threshold"}
+        item = self.db.execute("SELECT body FROM news_items WHERE cik = ? AND key = ?", (cik, key)).fetchone()
+        if item is None:
+            return
+        body = json.dumps(ov) if ov else None
         self.db.execute("UPDATE news_items SET override = ?, threshold = ? WHERE cik = ? AND key = ?",
-                        (json.dumps(ov) if ov else None, threshold, cik, key))
+                        (body, threshold, cik, key))
+        self.db.execute("INSERT INTO news_edits (cik, key, body, override, threshold, created_at) VALUES (?,?,?,?,?,?)",
+                        (cik, key, item[0], body, threshold,
+                         self._stamp("news_edits", "cik=? AND key=?", (cik, key))))
         self.db.commit()
         self._notify()
