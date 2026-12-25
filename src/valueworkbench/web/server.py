@@ -262,7 +262,10 @@ def still_missing() -> list[str]:
     """What the host still needs before the app can run, as steps to follow."""
     from .auth import MIN_LENGTH
     out = []
-    if len(os.environ.get("VWB_PASSWORD", "")) < MIN_LENGTH:
+    pw = os.environ.get("VWB_PASSWORD", "")
+    if pw and len(pw) < MIN_LENGTH:
+        out.append(f"VWB_PASSWORD is set, but it's too short. Change it to at least {MIN_LENGTH} characters.")
+    elif not pw:
         out.append(f"Add a variable named VWB_PASSWORD: the password you'll sign in with, at least {MIN_LENGTH} characters.")
     if os.environ.get("RAILWAY_PROJECT_ID") and not os.environ.get("RAILWAY_VOLUME_MOUNT_PATH"):
         out.append("Attach a volume with the mount path /data. Without one, every update would erase your work.")
