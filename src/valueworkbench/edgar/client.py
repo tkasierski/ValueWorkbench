@@ -141,7 +141,21 @@ class EdgarClient:
         prof = {k: raw.get(k) for k in ("sic", "sicDescription", "fiscalYearEnd", "stateOfIncorporation",
                                         "category", "exchanges")}
         (self.cache_dir / f"CIK{cik}.profile.json").write_text(json.dumps(prof), encoding="utf-8")
-        r = raw.get("filings", {}).get("recent", {})
+        out = self._filing_rows(cik, raw.get("filings", {}).get("recent", {}))
+        path.write_text(json.dumps(out), encoding="utf-8")
+        return out
+
+    def older_filings(self, cik: str | int, pages: int = 5) -> list[dict]:
+        """Filings before the last 1,000 or so, which SEC keeps on separate pages, newest first. Not cached."""
+        cik = normalize_cik(cik)
+        raw = json.loads(self._get(SUBMISSIONS_URL.format(cik=cik)))
+        out = []
+        for page in (raw.get("filings", {}).get("files") or [])[:pages]:
+            out += self._filing_rows(cik, json.loads(self._get(SUBMISSIONS_URL.rsplit("/", 1)[0] + "/" + page["name"])))
+        return out
+
+    @staticmethod
+    def _filing_rows(cik: str, r: dict) -> list[dict]:
         out = []
         n = len(r.get("form", []))
         cik_int = int(cik)
@@ -153,7 +167,6 @@ class EdgarClient:
                         "accn": accn, "items": r.get("items", [""] * n)[i] or "", "doc": doc,
                         "desc": r.get("primaryDocDescription", [""] * n)[i] or "",
                         "url": f"{folder}/{doc}" if doc else f"{folder}/", "index": f"{folder}/{accn}-index.htm"})
-        path.write_text(json.dumps(out), encoding="utf-8")
         return out
 
     def adr_info(self, cik: str | int, max_age_days: float = 90, max_bytes: int = 4_000_000) -> dict:

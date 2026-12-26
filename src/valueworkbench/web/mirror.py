@@ -319,6 +319,8 @@ class Mirror(QObject):
             self._chart(w, i, n)
         elif w.layout() is not None:
             n.update(t="box", L=self._layout(w.layout()))
+            if w.property("flow"):           # a long form the browser may lay out in two columns
+                n["flow"] = 1
         else:
             kids = [c for c in w.children() if isinstance(c, QWidget) and not c.isHidden() and not c.isWindow()]
             n.update(t="box", L=["v", 0, [{"w": self.node(c)} for c in kids]])

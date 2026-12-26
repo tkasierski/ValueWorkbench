@@ -188,6 +188,25 @@ class Store:
         )
         self.db.commit()
 
+    def adopt(self, old: str, new: str):
+        """A company got a new CIK: carry your work on it over. Only where the new CIK has none yet, and the old rows
+        stay. Time stamps are kept, so two synced devices doing this end up with the same rows."""
+        done = 0
+        for (analysis,) in self.db.execute("SELECT DISTINCT analysis FROM assumptions WHERE cik=?", (old,)).fetchall():
+            if not self.db.execute("SELECT 1 FROM assumptions WHERE cik=? AND analysis=?", (new, analysis)).fetchone():
+                done += self.db.execute(
+                    "INSERT INTO assumptions (cik, analysis, body, created_at) SELECT ?, analysis, body, created_at "
+                    "FROM assumptions WHERE cik=? AND analysis=? ORDER BY id", (new, old, analysis)).rowcount
+        for table, cols in (("overrides", "line_key, period_label, value, note, created_at"),
+                            ("tag_map", "concept, line_key, note, created_at"), ("notes", "topic, body, created_at"),
+                            ("documents", "path, title, kind, source, doc_date, text, added_at")):
+            if not self.db.execute(f"SELECT 1 FROM {table} WHERE cik=?", (new,)).fetchone():
+                done += self.db.execute(f"INSERT INTO {table} (cik, {cols}) SELECT ?, {cols} FROM {table} WHERE cik=? "
+                                        "ORDER BY id", (new, old)).rowcount
+        self.db.commit()
+        if done and (self.load_assumptions(old, "watch") or {}).get("saved"):
+            self.save_assumptions(old, "watch", {"saved": False})        # one line in Names, not two
+
     def save_facts(self, cik: str, facts: pd.DataFrame, fetched_at: str, url: str, sha256: str,
                    source: str = "sec-companyfacts") -> int:
         """Store a fetch and its facts. Re-saving identical content is a no-op."""

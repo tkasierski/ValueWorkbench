@@ -152,6 +152,16 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; m
   .split.r { flex-wrap: wrap; }
   .split.r > .cell { flex: var(--f) 1 390px; }
 }
+/* packed by pack() in app.js: only the panels are placed, their rows and columns take no room */
+.page.pack { position: relative; }
+.page.pack::after { content: ""; display: block; height: var(--packed); }
+.page.pack .split:not(.panel .split), .page.pack .split:not(.panel .split) > .cell { display: block; position: static; }
+.page.pack .panel, .page.pack .stack { position: absolute; margin: 0; }
+.page.pack .stack .panel { position: static; }
+.page.pack .wordy .rh { white-space: normal; min-width: 128px; }
+/* long forms flow into two columns where there is room */
+.flow > .grid, .flow > .col { display: block; columns: 2 340px; column-gap: 28px; }
+.flow > .grid > .gc, .flow > .col > * { break-inside: avoid; margin-bottom: 10px; }
 
 /* ---- tables ---- */
 .tw { overflow: auto; max-height: min(74vh, 900px); border: 1px solid var(--border); border-radius: 8px; background: var(--panel);

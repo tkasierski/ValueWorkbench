@@ -126,6 +126,7 @@ class MoatPage(PanelPage):
             page.setStyleSheet("background: transparent;")
             pl = QVBoxLayout(page)
             pl.setContentsMargins(4, 4, 8, 4)
+            page.setProperty("flow", True)
             if pillar == "Mechanism":
                 pl.addWidget(self._mechanism_header())
             if pillar == "Proof":

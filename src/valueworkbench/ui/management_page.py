@@ -626,6 +626,7 @@ class ColumnFlow(QWidget):
     def __init__(self, sections):
         super().__init__()
         self.setStyleSheet("background: transparent;")
+        self.setProperty("flow", True)
         self.sections = sections
         self.lay = QGridLayout(self)
         self.lay.setContentsMargins(0, 0, 0, 0)

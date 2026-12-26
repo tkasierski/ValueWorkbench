@@ -201,7 +201,8 @@ BALANCE_SHEET = [
             L("APIC", "Additional paid-in capital", ["AdditionalPaidInCapital", "AdditionalPaidInCapitalCommonStock"],
               INSTANT),
         ]),
-        L("RetainedEarnings", "Retained earnings (accumulated deficit)", ["RetainedEarningsAccumulatedDeficit"], INSTANT),
+        L("RetainedEarnings", "Retained earnings (accumulated deficit)", [
+            "RetainedEarningsAccumulatedDeficit", "RetainedEarningsUnappropriated"], INSTANT),
         L("AOCI", "Accumulated other comprehensive income (loss)", [
             "AccumulatedOtherComprehensiveIncomeLossNetOfTax"], INSTANT),
         L("TreasuryStock", "Treasury stock (at cost)", ["TreasuryStockValue", "TreasuryStockCommonValue"], INSTANT,
