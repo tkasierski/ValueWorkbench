@@ -287,7 +287,7 @@ const MAKE = {
 };
 
 const DRAW = {
-  box(id, n) { if (n.old && n.built && same(n.old.L, n.d.L)) return; n.built = 1; n.el.replaceChildren(layout(n.d.L || ["v", 0, []])); },
+  box(id, n) { if (n.old && n.built && same(n.old.L, n.d.L)) return; n.built = 1; n.el.classList.toggle("flow", !!n.d.flow); n.el.replaceChildren(layout(n.d.L || ["v", 0, []])); },
   lab(id, n) {
     const d = n.d, e = n.el;
     if (d.img) { const i = el("img"); i.src = "/img/" + d.img; i.width = d.iw; i.alt = ""; e.replaceChildren(i); return; }
@@ -332,7 +332,7 @@ const DRAW = {
     if (!editing(t) && t.value !== d.v) t.value = d.v;
     t.placeholder = d.ph || ""; t.readOnly = !!d.ro; t.disabled = !!d.d;
     t.classList.toggle("mono", !!d.m);
-    if (!n.sized) { n.sized = 1; t.style.minHeight = Math.max(64, Math.min(d.h, 200)) + "px"; }
+    if (!n.sized) { n.sized = 1; t.style.minHeight = (d.ro ? 0 : Math.max(64, Math.min(d.h, 200))) + "px"; }
     requestAnimationFrame(() => fit(t));
   },
   rt: (id, n) => drawNote(id, n),
@@ -362,6 +362,7 @@ const DRAW = {
     if (d.lay != null) parts.push(place(d.lay));
     for (const f of d.fl || []) parts.push(mount(f));
     n.el.replaceChildren(...parts);
+    watchPage(n.el);
   },
   dock(id, n) {
     const d = n.d, [h, body] = n.el.children;
@@ -419,6 +420,115 @@ function place(x) {
   return w;
 }
 const title = (s) => (s || "").toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+
+/* On a tablet or a small laptop the desktop's rows and columns leave holes: one tall panel next to a
+   short one. There the panels are packed into two columns instead, and a panel takes the full width
+   when its table needs it or when that leaves less empty space. Panels are only positioned, never moved
+   in the document, so typing, focus and scroll positions survive. */
+const PACK = {min: 760, max: 1640, gap: 14};
+const sizes = new ResizeObserver((es) => {
+  const pages = new Set(es.map((e) => e.target.closest(".page")));
+  for (const p of pages) if (p) packSoon(p);
+});
+function watchPage(page) {
+  if (page.watched) for (const e of page.watched) sizes.unobserve(e);
+  page.watched = [page, ...leaves(page)];
+  page.plan = null;
+  for (const e of page.watched) sizes.observe(e);
+}
+function packSoon(page) {
+  if (page.packing) return;
+  page.packing = requestAnimationFrame(() => { page.packing = 0; pack(page); });
+}
+function leaves(page) {            // in reading order: by where the desktop puts them, top to bottom
+  const out = [];
+  const walk = (e, x, y, w, h) => {
+    if (!e.classList.contains("split")) { out.push({e, x, y}); return; }
+    const cells = [...e.children], f = cells.map((c) => Number(c.style.getPropertyValue("--f")) || 1), sum = f.reduce((a, b) => a + b, 0);
+    let at = 0;
+    cells.forEach((c, i) => {
+      const part = f[i] / sum;
+      if (e.classList.contains("r")) walk(c.firstChild, x + at * w, y, w * part, h); else walk(c.firstChild, x, y + at * h, w, h * part);
+      at += part;
+    });
+  };
+  for (const c of page.children) if (c.matches(".split, .panel, .stack")) walk(c, 0, c.matches(".split") ? 0 : 2, 1, 1);
+  return out.sort((a, b) => Math.abs(a.y - b.y) > .04 ? a.y - b.y : a.x - b.x).map((o) => o.e);
+}
+const overflowOf = (e) => Math.max(0, ...[...e.querySelectorAll(".tw")].map((t) => t.scrollWidth - t.clientWidth));
+function arrange(items, wide) {    // -> {spots: [{col, top, full}], height, cost}
+  const y = [0, 0], spots = [], todo = items.map((_, i) => i);
+  let used = 0, late = 0;
+  const h = (i) => (wide[i] ? items[i].full : items[i].half) + PACK.gap;
+  while (todo.length) {
+    let k = 0;
+    if (wide[todo[0]] && Math.abs(y[0] - y[1]) > 40) {          // fill the hole beside a short column first
+      const hole = Math.abs(y[0] - y[1]);
+      const next = todo.findIndex((i) => !wide[i] && Math.abs(hole - h(i)) < hole);
+      if (next > 0) { k = next; late += next; }
+    }
+    const i = todo.splice(k, 1)[0];
+    if (wide[i]) { const top = Math.max(...y); spots[i] = {col: 0, top, full: true}; y[0] = y[1] = top + h(i); used += 2 * h(i); }
+    else { const col = y[1] < y[0] ? 1 : 0; spots[i] = {col, top: y[col], full: false}; y[col] += h(i); used += h(i); }
+  }
+  const height = Math.max(...y);
+  let cost = height + (2 * height - used) + 30 * late;
+  items.forEach((it, i) => { if (!wide[i] && it.over > 4) cost += Math.min(900, 150 + 4 * it.over); });
+  return {spots, height, cost};
+}
+function pack(page) {
+  if (!page.isConnected || !page.clientWidth) return;
+  const pad = getComputedStyle(page), left = parseFloat(pad.paddingLeft), above = parseFloat(pad.paddingTop);
+  const W = page.clientWidth - left - parseFloat(pad.paddingRight), on = W >= PACK.min && innerWidth <= PACK.max, els = leaves(page);
+  if (!on || els.length < 2) {
+    if (page.classList.contains("pack")) {
+      page.classList.remove("pack");
+      for (const e of els) e.style.left = e.style.top = e.style.width = "";
+    }
+    page.plan = null;
+    return;
+  }
+  page.classList.add("pack");
+  const half = Math.floor((W - PACK.gap) / 2);
+  const old = page.plan && page.plan.W === W && page.plan.wide.length === els.length ? page.plan : null;
+  const width = (f) => (f ? W : half) + "px";
+  let wide = old && old.wide;
+  const now = els.map((e) => e.offsetHeight);
+  if (!old || now.some((h, i) => Math.abs(h - old.seen[i]) > 24)) {
+    const busy = old && page.contains(document.activeElement) && document.activeElement.matches("input, textarea, select, [contenteditable]");
+    if (!busy) {
+      const items = els.map(() => ({}));
+      const texts = page.querySelectorAll("textarea[readonly]");
+      els.forEach((e) => { e.style.width = width(true); });
+      texts.forEach(fit);
+      els.forEach((e, i) => { items[i].full = e.offsetHeight; items[i].least = overflowOf(e); });
+      els.forEach((e) => { e.style.width = width(false); });
+      texts.forEach(fit);
+      els.forEach((e, i) => { items[i].half = e.offsetHeight; items[i].over = Math.max(0, overflowOf(e) - items[i].least); });
+      const n = Math.min(els.length, 9);
+      let best = null;
+      for (let m = 0; m < 1 << n; m++) {
+        const w = els.map((_, i) => !!(m >> i & 1)), a = arrange(items, w);
+        if (!best || a.cost < best.cost - 1) best = {...a, wide: w};
+      }
+      const keep = old && arrange(items, old.wide);
+      wide = keep && keep.cost < best.cost * 1.1 ? old.wide : best.wide;      // don't shuffle for a small gain
+    }
+  }
+  els.forEach((e, i) => { e.style.width = width(wide[i]); });
+  page.querySelectorAll("textarea[readonly]").forEach(fit);
+  const seen = els.map((e) => e.offsetHeight);
+  const a = arrange(seen.map((h) => ({full: h, half: h, over: 0})), wide);
+  const flow = [...page.children].filter((c) => !c.matches(".split, .panel, .stack"));
+  const top = Math.max(above, ...flow.map((c) => c.offsetTop + c.offsetHeight));
+  els.forEach((e, i) => {
+    const s = a.spots[i];
+    e.style.left = left + (s.col ? half + PACK.gap : 0) + "px";
+    e.style.top = top + s.top + "px";
+  });
+  page.style.setProperty("--packed", Math.ceil(a.height) + "px");
+  page.plan = {W, wide, seen};
+}
 
 function fit(t) {                 // text boxes grow with what's in them, up to a point
   if (!t.isConnected || document.activeElement === t && t.scrollHeight <= t.clientHeight) return;
@@ -604,6 +714,7 @@ function drawTable(id, n) {
     while (tr.children.length > k) tr.lastChild.remove();
     tr.classList.toggle("sel", !!d.br && sel.has(String(r)));
   });
+  w.classList.toggle("wordy", !!d.V && d.V.some((v) => v[0].length > 16));     // long row labels may wrap on a tablet
   w.classList.toggle("none", !d.B.length && !(d.H || []).some((h) => h[0]));
   if (d.H) latest(w, n, d.H.map((h) => h[0]), d.V ? 1 : 0);
   if (d.drop && !n.dropWired) wireDrop(w, id, n);

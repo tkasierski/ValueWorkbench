@@ -161,6 +161,7 @@ class OwnershipPage(PanelPage):
         self.watch_ciks = list(watch_ciks or [])
         self.inst.clear()
         self.inst.setRowCount(0)
+        self._fetched_for = None               # the tables were just emptied, so fill them again
         self.w_table.clear()
         self.w_table.setRowCount(0)
         self.load(cache_only=True)
@@ -287,6 +288,7 @@ class OwnershipPage(PanelPage):
                                                 theme.ACCENT if (ch or 0) > 0 else theme.RED if (ch or 0) < 0 else None, True)]):
                 self.inst.setItem(i, j, grid.item(t, self.mono if right else None, color=c, right=right))
         theme.fit_columns(self.inst)
+        self.inst_note.setText("Yahoo sent no holders this time. Try Reload institutions in a minute.")
         if sp:
             self.inst_note.setText(
                 f"Insiders hold {sp.get('insidersPercentHeld', 0):.1%}, institutions {sp.get('institutionsPercentHeld', 0):.1%} "

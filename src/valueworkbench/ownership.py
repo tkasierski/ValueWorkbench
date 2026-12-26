@@ -406,6 +406,7 @@ def institutions(ticker: str) -> dict:
     if ih is not None:
         for _, r in ih.iterrows():
             out["top"].append({"holder": str(r.get("Holder", "")), "date": str(r.get("Date Reported", ""))[:10],
-                               "pct": _f(r.get("pctHeld")), "shares": _f(r.get("Shares")), "value": _f(r.get("Value")),
+                               "pct": _f(r.get("pctHeld")) or None,       # Yahoo sends 0 when it doesn't know
+                               "shares": _f(r.get("Shares")), "value": _f(r.get("Value")),
                                "change": _f(r.get("pctChange"))})
     return out

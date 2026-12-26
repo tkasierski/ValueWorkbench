@@ -118,7 +118,9 @@ def test_sign_in_and_use(web, tmp_path):
 def test_setup_steps(monkeypatch):
     for k in ("VWB_PASSWORD", "RAILWAY_PROJECT_ID", "RAILWAY_VOLUME_MOUNT_PATH"):
         monkeypatch.delenv(k, raising=False)
-    assert "VWB_PASSWORD" in srv.still_missing()[0]
+    assert srv.still_missing()[0].startswith("Add a variable named VWB_PASSWORD")
+    monkeypatch.setenv("VWB_PASSWORD", "short")
+    assert "too short" in srv.still_missing()[0]
     monkeypatch.setenv("VWB_PASSWORD", PW)
     assert srv.still_missing() == []
     monkeypatch.setenv("RAILWAY_PROJECT_ID", "p")

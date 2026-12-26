@@ -7,6 +7,7 @@ import pandas as pd
 
 from .config import Settings
 from .edgar import facts as factmod
+from .edgar import successor
 from .edgar.client import EdgarClient
 from .edgar.checks import Check, run_checks
 from .edgar.mapping import map_rows
@@ -32,6 +33,7 @@ class CompanyData:
     filings: list | None = None             # recent filings index (form, filed, items, url), newest first
     adr_ratio: float | None = None          # ordinary shares per ADR (20-F filers whose ticker is the ADR)
     adr_info: dict | None = None            # what the 20-F cover said (ratio, symbol, text, url)
+    predecessor: dict | None = None         # the company this one took over from (edgar/successor.py)
 
 
 def apply_overrides(statements: StatementSet, overrides: dict) -> None:
@@ -68,6 +70,22 @@ def rebuild(data: "CompanyData", settings: Settings, store: Store) -> None:
     apply_overrides(data.statements, store.current_overrides(data.cik))
     data.unmapped = unmapped_rows(data.filed) if data.filed is not None else None
     data.checks = run_checks(data.statements, data.unmapped, data.filed)
+    if data.predecessor:
+        text = successor.note(data.predecessor, data.name, data.statements.ltm_end)
+        data.statements.basis_notes.append(text)
+        data.checks.insert(0, Check("Company", "New SEC record", "warn", text))
+
+
+def with_predecessor(client, raw, settings: Settings, refresh: bool = False):
+    """(facts including those of the company it took over from, that company) when a listed company moved to a new
+    CIK and its own annual reports don't cover the years shown. Otherwise (raw, None)."""
+    if not hasattr(client, "filings") or not successor.is_short(raw.payload, settings.history_years):
+        return raw, None
+    try:
+        prev = successor.find(client, raw.cik)
+        return (successor.merged(raw, client.company_facts(prev["cik"], refresh=refresh)), prev) if prev else (raw, None)
+    except Exception:  # noqa: BLE001 - offline or an odd filing: carry on with what the company itself filed
+        return raw, None
 
 
 def load_company(ticker_or_cik: str, settings: Settings, store: Store, refresh: bool = False,
@@ -78,7 +96,10 @@ def load_company(ticker_or_cik: str, settings: Settings, store: Store, refresh: 
     cik, ticker, name = client.lookup(ticker_or_cik)
     raw = client.company_facts(cik, refresh=refresh)
     name = name or raw.payload.get("entityName", "")
+    raw, prev = with_predecessor(client, raw, settings, refresh)
     facts = factmod.flatten(raw.payload)
+    if prev:
+        store.adopt(prev["cik"], cik)
     store.upsert_company(cik, ticker, name)
     store.save_facts(cik, facts, raw.fetched_at, raw.url, raw.sha256)
     if filings_fetcher is not False and settings.read_filings:
@@ -87,17 +108,26 @@ def load_company(ticker_or_cik: str, settings: Settings, store: Store, refresh: 
             new_rows, seg_rows = fetch_filing_data(cik, settings.sec_user_agent, settings.history_years,
                                                    store.known_accns(cik), store.segment_accns(cik), progress)
             store.save_segment_rows(cik, seg_rows)
+            if prev:
+                store.save_filing_rows(cik, new_rows)
+                new_rows, seg_rows = fetch_filing_data(prev["cik"], settings.sec_user_agent, settings.history_years,
+                                                       store.known_accns(cik), store.segment_accns(cik), progress)
+                store.save_segment_rows(cik, seg_rows)
         else:
             new_rows = filings_fetcher(cik, settings.sec_user_agent, settings.history_years,
                                        store.known_accns(cik), progress)
         store.save_filing_rows(cik, new_rows)
     data = CompanyData(cik, ticker, name, raw.fetched_at, raw.from_cache, facts, None,
-                       factmod.tag_labels(raw.payload))
+                       factmod.tag_labels(raw.payload), predecessor=prev)
     data.adr_ratio, data.adr_info = adr_ratio(client, cik, ticker, facts)
     rebuild(data, settings, store)
     data.segments = store.segment_rows(cik)
     try:
         data.filings = client.filings(cik, max_age_days=0 if refresh else 0.5)
+        if prev:
+            have = {f["accn"] for f in data.filings}
+            data.filings = sorted(data.filings + [f for f in client.filings(prev["cik"]) if f["accn"] not in have],
+                                  key=lambda f: f["filed"], reverse=True)
         data.profile = client.profile(cik)
     except Exception:
         data.profile = data.profile or None
@@ -161,12 +191,14 @@ def load_peer(ticker: str, settings: Settings, client: EdgarClient | None = None
     try:
         client = client or EdgarClient(settings.sec_user_agent)
         cik, t2, name = client.lookup(t)
-        raw = client.company_facts(cik)
+        raw, prev = with_predecessor(client, client.company_facts(cik), settings)
         facts = factmod.flatten(raw.payload)
         ratio, info = adr_ratio(client, cik, t2 or t, facts)
         st = build(facts, cik, name or raw.payload.get("entityName", ""), years=settings.history_years,
                    include_leases_in_debt=settings.include_operating_leases_in_debt, adr_ratio=ratio)
         adr_notes(st, t2 or t, ratio, info)
+        if prev:
+            st.basis_notes.append(successor.note(prev, name or raw.payload.get("entityName", ""), st.ltm_end))
         if not st.periods:
             return Peer(t, cik, name, None, None, "No annual XBRL data (10-K, 20-F or 40-F) in SEC companyfacts")
     except Exception as e:  # noqa: BLE001 - shown to the user per peer
