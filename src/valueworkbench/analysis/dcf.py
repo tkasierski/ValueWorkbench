@@ -41,6 +41,7 @@ import math
 from dataclasses import asdict, dataclass, field
 from datetime import date
 
+from ..edgar.fiscal import fiscal_year
 from ..edgar.statements import StatementSet
 
 # driver key -> (label, kind) ; kind: "%", "x", "$", "yr", "text"
@@ -59,6 +60,8 @@ DRIVERS = {
     "sc_y6_10": ("Sales-to-capital (yrs 6-10)", "x"),
     "terminal_growth": ("Terminal growth", "%"),
     "terminal_roic": ("Terminal ROIC (two-stage)", "%"),
+    "share_change": ("Diluted shares, change per year", "%"),
+    "other_income": ("Other income after tax ($mm/yr, EPS only)", "$"),
     "fade_years": ("Stage 2: fade length (years)", "yr"),
     "fade_growth": ("Stage 2: NOPAT growth", "%"),
     "ronic_start": ("Stage 2: return on new capital, start", "%"),
@@ -99,6 +102,7 @@ class ModelAssumptions:
     marginal_tax: float = 0.21
     overrides: dict = field(default_factory=dict)   # driver key -> value (blank = suggested)
     margin_by_year: dict = field(default_factory=dict)  # "t" -> your operating margin for that year only
+    shares_by_year: dict = field(default_factory=dict)  # "t" -> your % change in diluted shares that year only
     stages: int = 2                       # 2: Gordon terminal value; 3: fade then no-value-added perpetuity
     note: str = ""
 
@@ -275,6 +279,11 @@ def compute(st: StatementSet, a: ModelAssumptions, beta_hint: float | None = Non
         ("sc_y6_10", sc15, "same as yrs 1-5"),
         ("terminal_growth", 0.03, "default; keep at or below long-run nominal GDP"),
         ("terminal_roic", 0.40, "default; a moat says how far above WACC this can stay"),
+        ("share_change", _share_trend(fys, ltm), "diluted share count, change per year over the last 3 FY "
+                                                  "to LTM (buybacks show as negative); per-share rows only"),
+        ("other_income", _other_income(ltm, kd), "LTM net income minus (NOPAT - after-tax interest): equity-method "
+                                                 "income, interest income, minorities etc., held flat; EPS only, "
+                                                 "not in the DCF"),
     ]
     drivers, act = [], {}
     for key, sugg, why in spec:
@@ -320,6 +329,13 @@ def compute(st: StatementSet, a: ModelAssumptions, beta_hint: float | None = Non
                    "margin": m, "ebit": ebit, "tax_rate": tax, "nopat": nopat, "sc": sc, "reinvest": reinv,
                    "fcff": fcff, "ic": ic, "roic": roic, "df": df, "pv": fcff * df})
         prev_rev, prev_ic = rev, ic
+    _per_share(fc, ltm, act.get("share_change") or 0.0, kd, (act.get("other_income") or 0.0) * 1e6,
+               a.shares_by_year or {}, a.price)
+    short = [r["label"] for r in fc if r.get("buyback_short")]
+    if short:
+        notes.append("Share count falls faster than free cash flow to equity can pay for (at today's price, grown with "
+                     "EPS) in " + ", ".join(short) + ": that EPS lift isn't funded.")
+
     # terminal year
     rev_T = prev_rev * (1 + g_term)
     ebit_T = rev_T * act["margin_target"]
@@ -396,6 +412,102 @@ def compute(st: StatementSet, a: ModelAssumptions, beta_hint: float | None = Non
     else:
         notes.append("Residual income cross-check needs positive book equity and ke above terminal growth.")
     return ModelResult(drivers, capital, hist, fc, val, ri, notes)
+
+
+def _share_trend(fys: list[dict], ltm: dict) -> float | None:
+    past = [h for h in fys[-4:] if h.get("shares")]
+    if not past or not ltm.get("shares") or past[0] is ltm:
+        return 0.0
+    yrs = max((ltm["end"] - past[0]["end"]).days / 365.25, 0.5)
+    ch = (ltm["shares"] / past[0]["shares"]) ** (1 / yrs) - 1
+    return max(min(ch, 0.10), -0.10)
+
+
+def _other_income(ltm: dict, kd_after: float) -> float | None:
+    if ltm.get("net_income") is None or ltm.get("nopat") is None:
+        return 0.0
+    return round((ltm["net_income"] - (ltm["nopat"] - (ltm.get("debt") or 0.0) * kd_after)) / 1e6, 1)
+
+
+def _per_share(fc: list[dict], ltm: dict, share_change: float, kd_after: float, other: float = 0.0,
+               by_year: dict | None = None, price: float | None = None):
+    """Your forecast on a per-share basis, for comparing with consensus:
+    net income = NOPAT - after-tax interest on today's debt (debt held flat, as in the residual income check)
+                 + other income after tax (your driver; LTM's non-operating items by default)
+    EPS        = net income / diluted shares (shares move by your share-change driver)
+    CFPS       = (FCFF - after-tax interest) / shares   (free cash flow to equity, debt held flat)
+    BVPS       = (today's book equity + cumulative reinvestment) / shares"""
+    ati = (ltm.get("debt") or 0.0) * kd_after
+    sh, bv = ltm.get("shares"), ltm.get("equity")
+    eps0 = (ltm["net_income"] / sh) if sh and ltm.get("net_income") else None
+    for r in fc:
+        ch = (by_year or {}).get(str(r["t"]))
+        ch = share_change if ch is None else ch
+        prev_sh = sh
+        sh = sh * (1 + ch) if sh else None
+        ni = r["nopat"] - ati + other
+        if bv is not None:
+            bv = bv + r["reinvest"]
+        eps = ni / sh if sh else None
+        fcfe = r["fcff"] - ati + other
+        cost = None
+        if price and prev_sh and sh and sh < prev_sh:     # price path: today's price grown with EPS
+            px = price * (eps / eps0) if eps and eps0 and eps0 > 0 and eps > 0 else price
+            cost = (prev_sh - sh) * px
+        r.update(net_income=ni, shares=sh, share_change=ch, eps=eps, fcfe=fcfe,
+                 cfps=(r["fcff"] - ati) / sh if sh else None, bvps=bv / sh if sh and bv is not None else None,
+                 buyback_cost=cost, buyback_short=bool(cost is not None and cost > max(fcfe, 0.0)))
+
+
+def fiscal_years(result: "ModelResult", last_fy_label: str, last_fy_end: date, n: int = 5) -> list[dict]:
+    """Your model years restated as fiscal years, so they line up with consensus (quoted per FY).
+    Model year t runs (LTM end + t-1, LTM end + t]. A fiscal year ending d years after the LTM date takes
+    (1 - d) of the model year before it and d of the one it ends in (flows; per-share book value at the end)."""
+    ltm = next((h for h in result.history if h["kind"] == "LTM"), result.history[-1])
+    fc = [r for r in result.forecast if r.get("t")]
+    lt_end = ltm["end"]
+    base_year = int(last_fy_label[2:]) if last_fy_label[2:].isdigit() else fiscal_year(last_fy_end)
+    fye = last_fy_end
+    k = 0
+    while fye <= lt_end:
+        fye = _add_years(fye, 1)
+        k += 1
+    d = (fye - lt_end).days / 365.25
+    d = min(max(d, 1e-6), 1.0)
+    sh0 = ltm.get("shares")
+    m0 = {"revenue": ltm.get("revenue"), "ebit": ltm.get("ebit"),
+          "eps": (ltm.get("net_income") / sh0) if ltm.get("net_income") is not None and sh0 else None,
+          "cfps": None, "bvps": (ltm.get("equity") / sh0) if ltm.get("equity") and sh0 else None}
+    out = []
+    for i in range(n):
+        t = i + 1          # FY i+1 ends d + i years after LTM: (1-d) of model year i, d of model year i+1
+        if t > len(fc):
+            break
+        prev = m0 if i == 0 else fc[i - 1]
+        cur = fc[t - 1]
+        row = {"label": f"FY{base_year + k + i}", "end": _add_years(fye, i), "weight_in_year": d}
+        for key in ("revenue", "ebit", "eps", "cfps"):
+            a_, b_ = prev.get(key), cur.get(key)
+            row[key] = None if b_ is None or (a_ is None and d < 0.999) else (b_ if d >= 0.999 else (1 - d) * a_ + d * b_)
+        a_, b_ = prev.get("bvps"), cur.get("bvps")
+        row["bvps"] = None if b_ is None else (b_ if a_ is None else a_ + (b_ - a_) * d)
+        out.append(row)
+    return out
+
+
+def consensus_vs(mine: list[dict], cons: dict, materiality: float = 0.05) -> list[dict]:
+    """% difference of your FY figures from consensus; `flag` when it's at or past your materiality."""
+    rows = []
+    for r in mine:
+        c = cons.get(r["label"]) or {}
+        row = {"label": r["label"]}
+        for key in ("revenue", "eps", "cfps", "bvps"):
+            y, cv = r.get(key), c.get(key)
+            diff = (y / cv - 1) if y is not None and cv not in (None, 0) and cv > 0 else None
+            row[key] = {"yours": y, "consensus": cv, "diff": diff,
+                        "flag": diff is not None and abs(diff) >= materiality}
+        rows.append(row)
+    return rows
 
 
 def _three_stage(yr10: dict, df10: float, act: dict, wacc: float, mtax: float, g_term: float, ltm: dict,

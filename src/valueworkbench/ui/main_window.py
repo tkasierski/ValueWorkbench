@@ -484,6 +484,7 @@ class MainWindow(QMainWindow):
         self.moat.versions.delete_requested.connect(lambda ids: self._delete_versions("moat", ids))
         self.model = ModelPage()
         self.model.changed.connect(lambda body: self._save_analysis("model", body))
+        self.model.consensus_changed.connect(lambda body: self._save_analysis("consensus", body))
         self.model.versions.save_requested.connect(lambda note: self._save_version("model", note))
         self.model.versions.open_requested.connect(lambda body: self._open_version("model", body))
         self.model.versions.delete_requested.connect(lambda ids: self._delete_versions("model", ids))
@@ -636,6 +637,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.chip_checks)
         for text, slot, primary in [("Chart", lambda: self.open_chart(), False),
                                     ("Portfolio", self.open_portfolio, False),
+                                    ("Rank", self.open_rank, False),
                                     ("Data", self.open_data, False),
                                     ("Refresh SEC", lambda: self.load(True), False),
                                     ("Export to Excel", self.export, True),
@@ -798,7 +800,7 @@ class MainWindow(QMainWindow):
                       "model": "Model (DCF)", "reverse_dcf": "Reverse DCF", "base_rates": "Base Rates",
                       "theoretical_loss": "Theoretical Loss", "comps": "Comps", "valuation_summary": "Summary",
                       "documents": "Documents", "notes": "Notes", "journal": "Journal", "news": "News",
-                      "targets": "Price / buy targets", "chart": "Chart", "journal_log": "Journal track record",
+                      "targets": "Price / buy targets", "consensus": "Consensus (yours)", "scenarios": "Scenarios (Rank)", "chart": "Chart", "journal_log": "Journal track record",
                       "inversion": "Inversion / pre-mortem"}
 
     def _flush_pending(self):
@@ -1180,6 +1182,9 @@ class MainWindow(QMainWindow):
         if folio is not None and folio.isVisible() and ("_global", "portfolio") in changed:
             folio.set_body(self.store.load_assumptions("_global", "portfolio"))
             folio.refresh(fetch=False)
+        rw = getattr(self, "rank_win", None)
+        if rw is not None and rw.isVisible():
+            rw.refresh()
         dw = getattr(self, "data_win", None)
         if dw is not None and ("_global", "data_series") in changed:
             dw.reload()
@@ -1214,6 +1219,9 @@ class MainWindow(QMainWindow):
             self.buffett.set_price(Quote(md.price, md.fetched_at, "Yahoo Finance"))
         from .. import market as _m
         self.model.set_market(md.price if md else None, _m.five_year_beta(md))
+        self.model.set_estimates(md)
+        if self.data:
+            self._refresh_model_result()
         self._md = md
         self.rdcf.set_model(self.model.result, md)
         self._refresh_moat()
@@ -1393,6 +1401,7 @@ class MainWindow(QMainWindow):
 
     def _save_wtc(self, body: dict):
         self._show_too_hard(body)
+        self.model.set_materiality(body.get("materiality"))
         if self.data:
             self.store.save_assumptions(self.data.cik, "where_to_care", body)
             self._refresh_versions("where_to_care")
@@ -1461,7 +1470,10 @@ class MainWindow(QMainWindow):
         self.buffett.set_versions(self.store.versions(self.data.cik, "buffett"))
         self.segments.set_data(self.data.segments, self.data.statements)
         self.model.moat_score = ((self.store.load_assumptions(self.data.cik, "moat") or {}).get("_result") or {}).get("value_per_share")
+        self.model.set_consensus(self.store.load_assumptions(self.data.cik, "consensus"),
+                                 (self.store.load_assumptions(self.data.cik, "where_to_care") or {}).get("materiality"))
         self.model.set_data(self.data.statements, self.store.load_assumptions(self.data.cik, "model"))
+        self._refresh_model_result()
         self.model.set_versions(self.store.versions(self.data.cik, "model"))
         self._md = None
         self.rdcf.inputs = RdcfInputs.from_body(self.store.load_assumptions(self.data.cik, "reverse_dcf"))
@@ -1943,6 +1955,8 @@ class MainWindow(QMainWindow):
                     b = {"text": b.get("text") or b.get("html", "")}
                 bodies[sheet] = (title, b)
         ctx["bodies"] = bodies
+        from ..excel_book import window_context
+        ctx.update(window_context(self))
         return ctx
 
     def _cik_of(self, ticker: str):
@@ -1971,6 +1985,34 @@ class MainWindow(QMainWindow):
                                         inp["buffett"]) if inp else []
             self._chart_cache = (stamp, cat)
         return self._chart_cache[1]
+
+    def _refresh_model_result(self):
+        """Keep the saved Model's computed figures (EPS, value) current for RANK and Summary. Only `_result`
+        changes, which sync treats as app-filled, so this never beats your typed work on another device."""
+        saved = self.store.load_assumptions(self.data.cik, "model")
+        if saved is None or self.model.result is None:
+            return
+        new = self.model.body()
+        from ..analysis.dcf import ModelAssumptions
+        same = ModelAssumptions.from_dict(saved).to_dict() == ModelAssumptions.from_dict(new).to_dict()
+        if same and new.get("_result") != saved.get("_result"):
+            new = dict(saved, _result=new.get("_result"))     # keep the saved fields exactly as they were
+            self.store.save_assumptions(self.data.cik, "model", new)
+
+    def open_rank(self):
+        """RANK window (non-modal): your saved names side by side."""
+        if getattr(self, "rank_win", None) is None:
+            from .rank_window import RankWindow
+
+            def names():
+                return [(c, t, n) for c, t, n, _u in self.store.companies() if t and self.watch.is_saved(c)]
+            self.rank_win = RankWindow(self.store, names)
+            self.rank_win.setWindowIcon(self.windowIcon())
+            self.rank_win.open_ticker.connect(self.open_ticker)
+            self.rank_win.resize(1500, 700)
+        self.rank_win.refresh()
+        self.rank_win.show()
+        self.rank_win.raise_()
 
     def open_portfolio(self):
         if getattr(self, "portfolio", None) is None:

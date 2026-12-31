@@ -56,6 +56,8 @@ def grid_driver(key: str, t: int, act: dict) -> str | None:
         return "growth_y1" if t == 1 else "growth_y2_5" if t <= 5 else None
     if key == "margin":
         return f"margin@{t}"     # that year only (the ramp itself is set in DRIVERS)
+    if key == "share_change":
+        return f"shares@{t}"     # that year only (the default rate is in DRIVERS)
     if key == "tax_rate":
         return "tax_y1_5" if t <= 5 else None
     if key == "sc":
@@ -76,6 +78,7 @@ def mm(v):
 class ModelPage(PanelPage):
     page_key = "model_v2"
     changed = Signal(dict)
+    consensus_changed = Signal(dict)
 
     def __init__(self):
         super().__init__()
@@ -86,6 +89,10 @@ class ModelPage(PanelPage):
         self.beta_hint = None
         self.market_price = None
         self.moat_score = None
+        self.md = None
+        self.consensus: dict = {}        # {"fy": {"FY2026": {"eps": .., "revenue": $, "cfps": .., "bvps": ..}}} (yours)
+        self.materiality = 0.05
+        self.cons_rows: list[dict] = []
         self._loading = False
 
         # cost of capital
@@ -245,9 +252,33 @@ class ModelPage(PanelPage):
         vwrap, vwl = card()
         vwl.addWidget(self.versions)
         p_fade = self.add_panel("fade", "THREE-STAGE  ·  FADE", tc, right_of=p_val)
-        p_ver = self.add_panel("versions", "VERSIONS", vwrap, right_of=p_fade)
+        # consensus
+        kc, kl = card()
+        self.cons_head = QLabel("")
+        self.cons_head.setWordWrap(True)
+        self.cons_head.setStyleSheet(f"color: {theme.TEXT}; background: transparent;")
+        kl.addWidget(self.cons_head)
+        self.cons = QTableWidget()
+        self.cons.setShowGrid(False)
+        self.cons.verticalHeader().setDefaultSectionSize(24)
+        self.cons.verticalHeader().setStyleSheet(f"QHeaderView::section {{ color: {theme.TEXT}; background: {theme.PANEL}; "
+                                                 f"border: none; padding: 0px 6px; font-weight: 400; }}")
+        self.cons.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed |
+                                  QAbstractItemView.AnyKeyPressed)
+        self.cons.itemChanged.connect(self._cons_edited)
+        kl.addWidget(self.cons, 1)
+        knote = QLabel("Your model restated by fiscal year so it lines up with consensus. Blue rows are consensus: "
+                       "grey = Yahoo (this FY and next), type your own from any source for any year (clear to go back). "
+                       "Amber % = at or past your Where to Care materiality. EPS = NOPAT - after-tax interest + other "
+                       "income (driver), on your share-count driver.")
+        knote.setWordWrap(True)
+        knote.setStyleSheet(f"color: {theme.FAINT}; background: transparent;")
+        kl.addWidget(knote)
+        p_cons = self.add_panel("consensus", "VS CONSENSUS  ·  BY FISCAL YEAR", kc, right_of=p_fade)
+        p_ver = self.add_panel("versions", "VERSIONS", vwrap, right_of=p_cons)
+        self.tabifyDockWidget(p_fade, p_cons)
         self.tabifyDockWidget(p_fade, p_ver)
-        p_fade.raise_()
+        p_cons.raise_()
         self.resizeDocks([p_val, p_fade], [460, 640], Qt.Horizontal)
         self.resizeDocks([p_cc, p_fc], [440, 1100], Qt.Horizontal)
         self.resizeDocks([p_fc, p_val], [520, 360], Qt.Vertical)
@@ -265,6 +296,138 @@ class ModelPage(PanelPage):
         self.use_hint.setText(f"Use 5y beta vs S&&P 500 ({beta:.2f})" if beta is not None else
                               "Use 5y beta vs S&&P 500 (no price history)")
         self.recompute()
+
+    def set_estimates(self, md):
+        """Yahoo consensus (this FY and next) from the market data."""
+        self.md = md
+        if self.result is not None:
+            self._render_consensus(self.result)
+
+    def set_consensus(self, body: dict | None, materiality: float | None = None):
+        self.consensus = {"fy": dict((body or {}).get("fy") or {})}
+        if materiality:
+            self.materiality = materiality
+        if self.result is not None:
+            self._render_consensus(self.result)
+
+    def set_materiality(self, m: float | None):
+        self.materiality = m or 0.05
+        if self.result is not None:
+            self._render_consensus(self.result)
+
+    def yahoo_consensus(self, mine: list[dict]) -> dict:
+        """Yahoo's current / next FY figures, matched to your fiscal-year labels by end date."""
+        md = self.md
+        out = {}
+        if not md or not md.current_fy_end:
+            return out
+        from datetime import date as _d
+        try:
+            end0 = _d.fromisoformat(md.current_fy_end[:10])
+        except ValueError:
+            return out
+        for est, end in ((md.current_fy, end0), (md.next_fy, dcf._add_years(end0, 1))):
+            row = next((r for r in mine if abs((r["end"] - end).days) <= 45), None)
+            if row is None or est is None:
+                continue
+            out[row["label"]] = {"eps": est.eps, "revenue": est.revenue, "analysts": est.analysts}
+        return out
+
+    def _cons_edited(self, item: QTableWidgetItem):
+        if self._loading:
+            return
+        meta = item.data(Qt.UserRole)
+        if not meta:
+            return
+        label, key = meta
+        t = item.text().strip().replace(",", "").replace("$", "")
+        fy = self.consensus.setdefault("fy", {})
+        cur = dict(fy.get(label) or {})
+        try:
+            v = float(t) if t else None
+        except ValueError:
+            v = cur.get(key)
+        if v is not None and key == "revenue":
+            v *= 1e6
+        if v is None:
+            cur.pop(key, None)
+        else:
+            cur[key] = v
+        if cur:
+            fy[label] = cur
+        else:
+            fy.pop(label, None)
+        self.consensus_changed.emit({"fy": fy})
+        self._render_consensus(self.result)
+        self.changed.emit(self.body())
+
+    def _render_consensus(self, r):
+        if r is None or self.st is None:
+            return
+        fys = [p for p in self.st.periods if p.kind == "FY"]
+        if not fys:
+            return
+        mine = dcf.fiscal_years(r, fys[-1].label, fys[-1].end.date())
+        yahoo = self.yahoo_consensus(mine)
+        typed = self.consensus.get("fy") or {}
+        cons = {}
+        for row in mine:
+            lab = row["label"]
+            c = {k: v for k, v in (yahoo.get(lab) or {}).items() if k in ("eps", "revenue") and v is not None}
+            c.update({k: v for k, v in (typed.get(lab) or {}).items() if v is not None})
+            cons[lab] = c
+        self.cons_rows = dcf.consensus_vs(mine, cons, self.materiality)
+        spec = [("revenue", "Revenue ($mm)"), ("eps", "EPS"), ("cfps", "Cash flow / share"), ("bvps", "Book value / share")]
+        labels = []
+        for _k, name in spec:
+            labels += [f"{name}, yours", "   consensus ✎", "   you vs consensus"]
+        self._loading = True
+        self.cons.clear()
+        self.cons.setRowCount(len(labels))
+        self.cons.setColumnCount(len(mine))
+        self.cons.setHorizontalHeaderLabels([m["label"] for m in mine])
+        self.cons.setVerticalHeaderLabels(labels)
+        amber = 0
+        for j, (m, cr) in enumerate(zip(mine, self.cons_rows)):
+            for i, (key, _name) in enumerate(spec):
+                d = cr[key]
+                scale = 1e6 if key == "revenue" else 1
+                fmt_ = (lambda v: f"{v / scale:,.0f}") if key == "revenue" else (lambda v: f"{v:,.2f}")
+                yours = QTableWidgetItem(fmt_(d["yours"]) if d["yours"] is not None else "")
+                yours.setFlags(yours.flags() & ~Qt.ItemIsEditable)
+                cv = d["consensus"]
+                mine_typed = (typed.get(m["label"]) or {}).get(key) is not None
+                ci = QTableWidgetItem(fmt_(cv) if cv is not None else "")
+                ci.setData(Qt.UserRole, (m["label"], key))
+                ci.setBackground(QBrush(QColor(INPUT_BG)))
+                ci.setForeground(QBrush(QColor(theme.BLUE if mine_typed else theme.MUTED)))
+                y = yahoo.get(m["label"]) or {}
+                ci.setToolTip("Your consensus figure" if mine_typed else
+                              (f"Yahoo consensus ({y.get('analysts') or '?'} analysts). Type to replace."
+                               if cv is not None else "Type a consensus figure (revenue in $mm)"))
+                if mine_typed:
+                    f = ci.font()
+                    f.setBold(True)
+                    ci.setFont(f)
+                di = QTableWidgetItem(f"{d['diff'] * 100:+.1f}%" if d["diff"] is not None else "")
+                di.setFlags(di.flags() & ~Qt.ItemIsEditable)
+                if d["flag"]:
+                    di.setForeground(QBrush(QColor(theme.AMBER)))
+                    amber += 1
+                for k, it in enumerate((yours, ci, di)):
+                    it.setFont(self.mono)
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    self.cons.setItem(i * 3 + k, j, it)
+        theme.fit_columns(self.cons)
+        h = self.cons.horizontalHeader().height() + 24 * len(labels) + 4
+        self.cons.setMinimumHeight(min(h, 520))
+        self._loading = False
+        first = self.cons_rows[0]["eps"] if self.cons_rows else {}
+        self.cons_head.setText(
+            f"{len(mine)} fiscal years. {amber} figure(s) differ from consensus by your materiality "
+            f"({self.materiality:.0%}) or more." + (f" {mine[0]['label']} EPS: yours {first['yours']:,.2f} vs "
+                                                   f"consensus {first['consensus']:,.2f}."
+                                                   if first.get("yours") is not None and first.get("consensus") else ""))
 
     def set_moat(self, score: float | None):
         if score != self.moat_score:
@@ -335,9 +498,9 @@ class ModelPage(PanelPage):
         if not meta:
             return
         key, kind = meta
-        if key.startswith("margin@"):
+        if key.startswith(("margin@", "shares@")):
             t = key.split("@")[1]
-            store = self.a.margin_by_year
+            store = self.a.margin_by_year if key.startswith("margin@") else self.a.shares_by_year
             try:
                 v = parse(item.text(), kind)
             except ValueError:
@@ -365,7 +528,10 @@ class ModelPage(PanelPage):
             d["_result"] = {"value_per_share": v["value_per_share"], "price": v["price"],
                             "ri_per_share": self.result.ri.get("value_per_share"), "wacc": self.result.capital["wacc"],
                             "stages": v.get("stages", 2), "two_stage_vps": v.get("two_stage_vps"),
-                            "three_stage_vps": (v.get("three") or {}).get("value_per_share")}
+                            "three_stage_vps": (v.get("three") or {}).get("value_per_share"),
+                            "eps_yr1": next((f.get("eps") for f in self.result.forecast if f.get("t") == 1), None),
+                            "eps_fy": {c["label"]: c["eps"]["yours"] for c in self.cons_rows[:3]},
+                            "eps_fy_cons": {c["label"]: c["eps"]["consensus"] for c in self.cons_rows[:3]}}
         return d
 
     def recompute(self, save: bool = False):
@@ -433,7 +599,15 @@ class ModelPage(PanelPage):
                 ("Operating income (EBIT)", "ebit", "$"), ("Tax rate", "tax_rate", "%"), ("NOPAT", "nopat", "$"),
                 ("Sales-to-capital", "sc", "x"), ("Reinvestment", "reinvest", "$"), ("FCFF", "fcff", "$"),
                 ("Invested capital", "ic", "$"), ("ROIC (on beginning IC)", "roic", "%"),
-                ("Discount factor", "df", "f"), ("PV of FCFF", "pv", "$")]
+                ("Discount factor", "df", "f"), ("PV of FCFF", "pv", "$"),
+                ("Net income (EPS basis)", "net_income", "$"), ("Diluted shares, change", "share_change", "%"),
+                ("Diluted shares (mm)", "shares", "$"),
+                ("EPS", "eps", "ps"), ("Cash flow / share (FCFE)", "cfps", "ps"), ("Book value / share", "bvps", "ps")]
+        for h in hist:
+            if h.get("shares") and h.get("net_income") is not None:
+                h.setdefault("eps", h["net_income"] / h["shares"])
+            if h.get("shares") and h.get("equity") is not None:
+                h.setdefault("bvps", h["equity"] / h["shares"])
         act = {d.key: d.active for d in r.drivers}
         self._loading = True
         self.grid.clear()
@@ -445,7 +619,8 @@ class ModelPage(PanelPage):
             is_hist = j < len(hist)
             for i, (_, key, kind) in enumerate(rows):
                 v = colrow.get(key)
-                text = mm(v) if kind == "$" else (f"{v:.3f}" if kind == "f" and v is not None else fmt(v, kind))
+                text = mm(v) if kind == "$" else (f"{v:.3f}" if kind == "f" and v is not None else
+                                                  (f"{v:,.2f}" if v is not None else "") if kind == "ps" else fmt(v, kind))
                 it = QTableWidgetItem(text)
                 it.setFont(self.mono)
                 it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -460,7 +635,18 @@ class ModelPage(PanelPage):
                     it.setData(Qt.UserRole, (drv, kind))
                     it.setForeground(QBrush(QColor(theme.BLUE)))
                     it.setBackground(QBrush(QColor(INPUT_BG)))
-                    if drv.startswith("margin@"):
+                    if drv.startswith("shares@"):
+                        mine = drv.split("@")[1] in (self.a.shares_by_year or {})
+                        it.setToolTip(f"Your % change in diluted shares for {colrow['label']} only. Clear it to go "
+                                      "back to the yearly rate in DRIVERS." if mine else
+                                      f"Type the % change in diluted shares for {colrow['label']} only "
+                                      "(negative = net buyback). The default rate is in DRIVERS.")
+                        if colrow.get("buyback_short"):
+                            it.setForeground(QBrush(QColor(theme.AMBER)))
+                            it.setToolTip(it.toolTip() + f"\nRetiring these shares costs about "
+                                          f"${colrow['buyback_cost'] / 1e6:,.0f}mm, more than this year's FCFE "
+                                          f"(${colrow['fcfe'] / 1e6:,.0f}mm).")
+                    elif drv.startswith("margin@"):
                         mine = drv.split("@")[1] in (self.a.margin_by_year or {})
                         it.setToolTip(f"Your operating margin for {colrow['label']} only (other years don't move). "
                                       "Clear it to go back to the ramp from DRIVERS." if mine else
@@ -508,6 +694,7 @@ class ModelPage(PanelPage):
             f"is far from the capital the business really uses (goodwill, buybacks).")
         self.notes.setText("\n".join(r.notes))
         self._render_fade(r, v)
+        self._render_consensus(r)
 
     def _render_fade(self, r: dcf.ModelResult, v: dict):
         t = v.get("three") or {}
