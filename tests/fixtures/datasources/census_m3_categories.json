@@ -1,0 +1,10 @@
+{
+ "name": "category_code",
+ "values": {
+  "item": {
+   "MTM": "Total Manufacturing",
+   "MDM": "Durable Goods",
+   "NXA": "Nondefense Capital Goods Excluding Aircraft"
+  }
+ }
+}

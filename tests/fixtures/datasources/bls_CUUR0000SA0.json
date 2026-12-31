@@ -1,0 +1,1103 @@
+{
+ "status": "REQUEST_SUCCEEDED",
+ "responseTime": 120,
+ "message": [],
+ "Results": {
+  "series": [
+   {
+    "seriesID": "CUUR0000SA0",
+    "catalog": {
+     "series_title": "All items in U.S. city average, all urban consumers, not seasonally adjusted",
+     "series_id": "CUUR0000SA0",
+     "seasonality": "Not Seasonally Adjusted",
+     "survey_name": "CPI for All Urban Consumers (CPI-U)",
+     "measure_data_type": "All items",
+     "area": "U.S. city average",
+     "item": "All items"
+    },
+    "data": [
+     {
+      "year": "2025",
+      "period": "M13",
+      "periodName": "Annual",
+      "value": "999",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2026",
+      "period": "M11",
+      "periodName": "x",
+      "value": "330.000",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2026",
+      "period": "M10",
+      "periodName": "x",
+      "value": "329.177",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2026",
+      "period": "M09",
+      "periodName": "x",
+      "value": "328.356",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2026",
+      "period": "M08",
+      "periodName": "x",
+      "value": "327.537",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2026",
+      "period": "M07",
+      "periodName": "x",
+      "value": "326.721",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2026",
+      "period": "M06",
+      "periodName": "x",
+      "value": "325.906",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2026",
+      "period": "M05",
+      "periodName": "x",
+      "value": "325.093",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2026",
+      "period": "M04",
+      "periodName": "x",
+      "value": "324.282",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2026",
+      "period": "M03",
+      "periodName": "x",
+      "value": "323.474",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2026",
+      "period": "M02",
+      "periodName": "x",
+      "value": "322.667",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2026",
+      "period": "M01",
+      "periodName": "x",
+      "value": "321.862",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2025",
+      "period": "M12",
+      "periodName": "x",
+      "value": "321.060",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2025",
+      "period": "M11",
+      "periodName": "x",
+      "value": "320.259",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2025",
+      "period": "M10",
+      "periodName": "x",
+      "value": "319.460",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2025",
+      "period": "M09",
+      "periodName": "x",
+      "value": "318.664",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2025",
+      "period": "M08",
+      "periodName": "x",
+      "value": "317.869",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2025",
+      "period": "M07",
+      "periodName": "x",
+      "value": "317.076",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2025",
+      "period": "M06",
+      "periodName": "x",
+      "value": "316.286",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2025",
+      "period": "M05",
+      "periodName": "x",
+      "value": "315.497",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2025",
+      "period": "M04",
+      "periodName": "x",
+      "value": "314.710",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2025",
+      "period": "M03",
+      "periodName": "x",
+      "value": "313.925",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2025",
+      "period": "M02",
+      "periodName": "x",
+      "value": "313.142",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2025",
+      "period": "M01",
+      "periodName": "x",
+      "value": "312.362",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2024",
+      "period": "M12",
+      "periodName": "x",
+      "value": "311.583",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2024",
+      "period": "M11",
+      "periodName": "x",
+      "value": "310.806",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2024",
+      "period": "M10",
+      "periodName": "x",
+      "value": "310.030",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2024",
+      "period": "M09",
+      "periodName": "x",
+      "value": "309.257",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2024",
+      "period": "M08",
+      "periodName": "x",
+      "value": "308.486",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2024",
+      "period": "M07",
+      "periodName": "x",
+      "value": "307.717",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2024",
+      "period": "M06",
+      "periodName": "x",
+      "value": "306.949",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2024",
+      "period": "M05",
+      "periodName": "x",
+      "value": "306.184",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2024",
+      "period": "M04",
+      "periodName": "x",
+      "value": "305.420",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2024",
+      "period": "M03",
+      "periodName": "x",
+      "value": "304.659",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2024",
+      "period": "M02",
+      "periodName": "x",
+      "value": "303.899",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2024",
+      "period": "M01",
+      "periodName": "x",
+      "value": "303.141",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2023",
+      "period": "M12",
+      "periodName": "x",
+      "value": "302.385",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2023",
+      "period": "M11",
+      "periodName": "x",
+      "value": "301.631",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2023",
+      "period": "M10",
+      "periodName": "x",
+      "value": "300.879",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2023",
+      "period": "M09",
+      "periodName": "x",
+      "value": "300.129",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2023",
+      "period": "M08",
+      "periodName": "x",
+      "value": "299.380",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2023",
+      "period": "M07",
+      "periodName": "x",
+      "value": "298.634",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2023",
+      "period": "M06",
+      "periodName": "x",
+      "value": "297.889",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2023",
+      "period": "M05",
+      "periodName": "x",
+      "value": "297.146",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2023",
+      "period": "M04",
+      "periodName": "x",
+      "value": "296.405",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2023",
+      "period": "M03",
+      "periodName": "x",
+      "value": "295.666",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2023",
+      "period": "M02",
+      "periodName": "x",
+      "value": "294.929",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2023",
+      "period": "M01",
+      "periodName": "x",
+      "value": "294.193",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2022",
+      "period": "M12",
+      "periodName": "x",
+      "value": "293.459",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2022",
+      "period": "M11",
+      "periodName": "x",
+      "value": "292.728",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2022",
+      "period": "M10",
+      "periodName": "x",
+      "value": "291.998",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2022",
+      "period": "M09",
+      "periodName": "x",
+      "value": "291.269",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2022",
+      "period": "M08",
+      "periodName": "x",
+      "value": "290.543",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2022",
+      "period": "M07",
+      "periodName": "x",
+      "value": "289.819",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2022",
+      "period": "M06",
+      "periodName": "x",
+      "value": "289.096",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2022",
+      "period": "M05",
+      "periodName": "x",
+      "value": "288.375",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2022",
+      "period": "M04",
+      "periodName": "x",
+      "value": "287.656",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2022",
+      "period": "M03",
+      "periodName": "x",
+      "value": "286.938",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2022",
+      "period": "M02",
+      "periodName": "x",
+      "value": "286.223",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2022",
+      "period": "M01",
+      "periodName": "x",
+      "value": "285.509",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2021",
+      "period": "M12",
+      "periodName": "x",
+      "value": "284.797",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2021",
+      "period": "M11",
+      "periodName": "x",
+      "value": "284.087",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2021",
+      "period": "M10",
+      "periodName": "x",
+      "value": "283.378",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2021",
+      "period": "M09",
+      "periodName": "x",
+      "value": "282.672",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2021",
+      "period": "M08",
+      "periodName": "x",
+      "value": "281.967",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2021",
+      "period": "M07",
+      "periodName": "x",
+      "value": "281.264",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2021",
+      "period": "M06",
+      "periodName": "x",
+      "value": "280.562",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2021",
+      "period": "M05",
+      "periodName": "x",
+      "value": "279.863",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2021",
+      "period": "M04",
+      "periodName": "x",
+      "value": "279.165",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2021",
+      "period": "M03",
+      "periodName": "x",
+      "value": "278.468",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2021",
+      "period": "M02",
+      "periodName": "x",
+      "value": "277.774",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2021",
+      "period": "M01",
+      "periodName": "x",
+      "value": "277.081",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2020",
+      "period": "M12",
+      "periodName": "x",
+      "value": "276.390",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2020",
+      "period": "M11",
+      "periodName": "x",
+      "value": "275.701",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2020",
+      "period": "M10",
+      "periodName": "x",
+      "value": "275.014",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2020",
+      "period": "M09",
+      "periodName": "x",
+      "value": "274.328",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2020",
+      "period": "M08",
+      "periodName": "x",
+      "value": "273.644",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2020",
+      "period": "M07",
+      "periodName": "x",
+      "value": "272.961",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2020",
+      "period": "M06",
+      "periodName": "x",
+      "value": "272.281",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2020",
+      "period": "M05",
+      "periodName": "x",
+      "value": "271.602",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2020",
+      "period": "M04",
+      "periodName": "x",
+      "value": "270.924",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2020",
+      "period": "M03",
+      "periodName": "x",
+      "value": "270.249",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2020",
+      "period": "M02",
+      "periodName": "x",
+      "value": "269.575",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2020",
+      "period": "M01",
+      "periodName": "x",
+      "value": "268.902",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2019",
+      "period": "M12",
+      "periodName": "x",
+      "value": "268.232",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2019",
+      "period": "M11",
+      "periodName": "x",
+      "value": "267.563",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2019",
+      "period": "M10",
+      "periodName": "x",
+      "value": "266.896",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2019",
+      "period": "M09",
+      "periodName": "x",
+      "value": "266.230",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2019",
+      "period": "M08",
+      "periodName": "x",
+      "value": "265.566",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2019",
+      "period": "M07",
+      "periodName": "x",
+      "value": "264.904",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2019",
+      "period": "M06",
+      "periodName": "x",
+      "value": "264.243",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2019",
+      "period": "M05",
+      "periodName": "x",
+      "value": "263.584",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2019",
+      "period": "M04",
+      "periodName": "x",
+      "value": "262.927",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2019",
+      "period": "M03",
+      "periodName": "x",
+      "value": "262.271",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2019",
+      "period": "M02",
+      "periodName": "x",
+      "value": "261.617",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2019",
+      "period": "M01",
+      "periodName": "x",
+      "value": "260.965",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2018",
+      "period": "M12",
+      "periodName": "x",
+      "value": "260.314",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2018",
+      "period": "M11",
+      "periodName": "x",
+      "value": "259.665",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2018",
+      "period": "M10",
+      "periodName": "x",
+      "value": "259.017",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2018",
+      "period": "M09",
+      "periodName": "x",
+      "value": "258.371",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2018",
+      "period": "M08",
+      "periodName": "x",
+      "value": "257.727",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2018",
+      "period": "M07",
+      "periodName": "x",
+      "value": "257.084",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2018",
+      "period": "M06",
+      "periodName": "x",
+      "value": "256.443",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2018",
+      "period": "M05",
+      "periodName": "x",
+      "value": "255.804",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2018",
+      "period": "M04",
+      "periodName": "x",
+      "value": "255.166",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2018",
+      "period": "M03",
+      "periodName": "x",
+      "value": "254.530",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2018",
+      "period": "M02",
+      "periodName": "x",
+      "value": "253.895",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2018",
+      "period": "M01",
+      "periodName": "x",
+      "value": "253.262",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2017",
+      "period": "M12",
+      "periodName": "x",
+      "value": "252.630",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2017",
+      "period": "M11",
+      "periodName": "x",
+      "value": "252.000",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2017",
+      "period": "M10",
+      "periodName": "x",
+      "value": "251.372",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2017",
+      "period": "M09",
+      "periodName": "x",
+      "value": "250.745",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2017",
+      "period": "M08",
+      "periodName": "x",
+      "value": "250.120",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2017",
+      "period": "M07",
+      "periodName": "x",
+      "value": "249.496",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2017",
+      "period": "M06",
+      "periodName": "x",
+      "value": "248.874",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2017",
+      "period": "M05",
+      "periodName": "x",
+      "value": "248.253",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2017",
+      "period": "M04",
+      "periodName": "x",
+      "value": "247.634",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2017",
+      "period": "M03",
+      "periodName": "x",
+      "value": "247.016",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2017",
+      "period": "M02",
+      "periodName": "x",
+      "value": "246.400",
+      "footnotes": [
+       {}
+      ]
+     },
+     {
+      "year": "2017",
+      "period": "M01",
+      "periodName": "x",
+      "value": "245.786",
+      "footnotes": [
+       {}
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}

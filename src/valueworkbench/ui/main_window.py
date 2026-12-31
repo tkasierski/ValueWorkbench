@@ -120,6 +120,10 @@ class SettingsDialog(QDialog):
         form.addRow("Fiscal years shown", self.years)
         form.addRow(self.leases)
         form.addRow(self.filings)
+        keys_btn = QPushButton("Data source keys (FRED, BLS, BEA, Census, EIA)…")
+        keys_btn.setAutoDefault(False)
+        keys_btn.clicked.connect(self._data_keys)
+        form.addRow("DATA window", keys_btn)
         from .. import backup as _b
         self.bk_on = QCheckBox("Back up my work once a day (database, notes, library)")
         self.bk_on.setChecked(settings.backups_enabled)
@@ -237,6 +241,10 @@ class SettingsDialog(QDialog):
         self.settings.backup_dir = self.bk_dir.text().strip()
         self.settings.save()
         super().accept()
+
+    def _data_keys(self):
+        from .data_window import KeysDialog
+        KeysDialog(self).exec()
 
     def _pick_dir(self):
         d = QFileDialog.getExistingDirectory(self, "Backup folder", self.bk_dir.text() or str(Path.home()))
@@ -521,6 +529,13 @@ class MainWindow(QMainWindow):
         self.journal.changed.connect(lambda body: self._save_analysis("journal", body))
         self.journal.entry_added.connect(self._add_journal_entry)
         self.journal.flags_changed.connect(self._journal_flags)
+        # Track record and inversion are their own analyses (an older app on the other device only knows "journal").
+        self.journal.log_changed.connect(
+            lambda body: self.data and self.store.save_assumptions(self.data.cik, "journal_log", body))
+        self.journal.inversion_changed.connect(
+            lambda body: self.data and self.store.save_assumptions(self.data.cik, "inversion", body))
+        self.journal.problems_changed.connect(self._inversion_problems)
+        self.journal.context = self._journal_context
         self.notes_page = NotesPage(self.store)
         self.tloss = TheoreticalLossPage()
         self.tloss.changed.connect(lambda body: self._save_analysis("theoretical_loss", body))
@@ -559,6 +574,11 @@ class MainWindow(QMainWindow):
         self._source_dock()
         self._checks_dock()
         self._filed_dock()
+        from .staleness_chip import StaleWatcher
+        self.stale = StaleWatcher(self, self.store, self.watch, self.settings,
+                                  lambda tab: self.tabs.setCurrentIndex([n for n, _ in FUNCTIONS].index(tab)),
+                                  lambda: self.load(True))
+        self.h_stale_box.addWidget(self.stale.chip)
         checks = self.findChild(QDockWidget, "ChecksDock")
         checks.raise_()
         self.resizeDocks([checks, self.findChild(QDockWidget, "NamesDock")], [380, 300], Qt.Horizontal)
@@ -616,6 +636,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.chip_checks)
         for text, slot, primary in [("Chart", lambda: self.open_chart(), False),
                                     ("Portfolio", self.open_portfolio, False),
+                                    ("Data", self.open_data, False),
                                     ("Refresh SEC", lambda: self.load(True), False),
                                     ("Export to Excel", self.export, True),
                                     ("Settings", self.open_settings, False)]:
@@ -679,6 +700,9 @@ class MainWindow(QMainWindow):
         self.h_hard.mousePressEvent = lambda _e: self.tabs.setCurrentIndex([n for n, _ in FUNCTIONS].index("WHERE TO CARE"))
         self.h_hard.hide()
         lay.addWidget(self.h_hard)
+        self.h_stale_box = QHBoxLayout()            # "New 10-Q since your work" chip (staleness_chip.py)
+        self.h_stale_box.setContentsMargins(6, 0, 0, 0)
+        lay.addLayout(self.h_stale_box)
         lay.addSpacing(14)
         col = QVBoxLayout()
         col.addWidget(self.h_name)
@@ -705,7 +729,16 @@ class MainWindow(QMainWindow):
         self.t_status = QLabel("")
         self.t_status.setObjectName("Meta")
         self.t_status.setMinimumWidth(170)
-        lay.addWidget(self.t_status)
+        self.h_inv = QLabel("")         # open Problems from the Journal's inversion checklist: a warning, never a lock
+        self.h_inv.setStyleSheet(f"color: {theme.AMBER}; font-weight: 600;")
+        self.h_inv.setCursor(Qt.PointingHandCursor)
+        self.h_inv.mousePressEvent = lambda _e: self.tabs.setCurrentIndex([n for n, _ in FUNCTIONS].index("JOURNAL"))
+        self.h_inv.hide()
+        st_col = QVBoxLayout()          # under the target status, so it takes no extra header width
+        st_col.setSpacing(0)
+        st_col.addWidget(self.t_status)
+        st_col.addWidget(self.h_inv)
+        lay.addLayout(st_col)
         self.t_price.setEnabled(False)
         self.t_buy.setEnabled(False)
         return w
@@ -765,11 +798,13 @@ class MainWindow(QMainWindow):
                       "model": "Model (DCF)", "reverse_dcf": "Reverse DCF", "base_rates": "Base Rates",
                       "theoretical_loss": "Theoretical Loss", "comps": "Comps", "valuation_summary": "Summary",
                       "documents": "Documents", "notes": "Notes", "journal": "Journal", "news": "News",
-                      "targets": "Price / buy targets", "chart": "Chart"}
+                      "targets": "Price / buy targets", "chart": "Chart", "journal_log": "Journal track record",
+                      "inversion": "Inversion / pre-mortem"}
 
     def _flush_pending(self):
         """Write every change that is still waiting on a short typing timer, for the company now open."""
         pending = [(self._notes_timer, self._save_notes), (self.journal._timer, self.journal._save),
+                   (self.journal.inv._timer, self.journal.inv._save),
                    (self.mgmt._timer, self.mgmt._save), (self.summary._save_timer, self.summary._save),
                    (self.moat._vtimer, lambda: self.moat.changed.emit(self.moat.body()))]
         for timer, fn in pending:
@@ -813,8 +848,14 @@ class MainWindow(QMainWindow):
         if not self.data:
             return
         body = {"price_target": self.t_price.value() or None, "buy_target": self.t_buy.value() or None}
-        if body != (self.store.load_assumptions(self.data.cik, "targets") or {}):
+        old = self.store.load_assumptions(self.data.cik, "targets") or {}
+        if body != old:
             self.store.save_assumptions(self.data.cik, "targets", body)
+            price = self.market.price if getattr(self, "market", None) is not None and \
+                self.market.ticker == (self.data.ticker or "").upper() else None
+            for k in ("price_target", "buy_target"):      # Journal's track record ("journal_log")
+                if (old.get(k) or None) != body[k]:
+                    self.journal.record_event(k, old.get(k) or None, body[k], price)
         self._show_target_status()
         self.watch.reload()
 
@@ -1108,6 +1149,7 @@ class MainWindow(QMainWindow):
         saved = self.store.load_assumptions(data.cik, "overview") or {}
         self.overview.set_company(data.statements, saved.get("notes", ""))
         self.refresh_views()
+        self.stale.company_opened(data.cik, data.filings)
         self.load_market(False)
 
     def _show_targets(self):
@@ -1138,6 +1180,9 @@ class MainWindow(QMainWindow):
         if folio is not None and folio.isVisible() and ("_global", "portfolio") in changed:
             folio.set_body(self.store.load_assumptions("_global", "portfolio"))
             folio.refresh(fetch=False)
+        dw = getattr(self, "data_win", None)
+        if dw is not None and ("_global", "data_series") in changed:
+            dw.reload()
         self.statusBar().showMessage(f"Updated with your work from {who}.", 8000)
 
     def load_market(self, refresh: bool):
@@ -1196,6 +1241,27 @@ class MainWindow(QMainWindow):
         if n:
             self.statusBar().showMessage(f"{n} kill criteri{'on' if n == 1 else 'a'} tripped: see the Journal tab.")
 
+    def _inversion_problems(self, probs: list):
+        """Inversion checklist Problems you haven't ticked as addressed: shown by the buy target, never a lock."""
+        lbl = getattr(self, "h_inv", None)
+        if lbl is None:
+            return
+        lbl.setText(f"⚠ {len(probs)} open problem{'s' if len(probs) != 1 else ''}" if probs else "")
+        lbl.setToolTip("Inversion checklist (Journal tab), marked Problem and not ticked as addressed:\n• "
+                       + "\n• ".join(probs) if probs else "")
+        lbl.setVisible(bool(probs))
+
+    def _journal_context(self) -> dict:
+        """Saved work the Journal's inversion panel shows beside its checklist, and your other names."""
+        if not self.data:
+            return {}
+        ctx = {k: self.store.load_assumptions(self.data.cik, k)
+               for k in ("factors", "where_to_care", "moat", "reverse_dcf", "management")}
+        res = getattr(self.wtc, "result", None)
+        ctx["wtc_lines"] = [r["line"] for r in (res.rows if res else [])]
+        ctx["peers"] = [t for t in self.watch.tickers() if t and t.upper() != (self.data.ticker or "").upper()]
+        return ctx
+
     def _journal_metrics(self) -> dict:
         """Numbers the kill criteria can be tied to. Missing ones stay None (shown as NO DATA)."""
         if not self.data:
@@ -1246,6 +1312,8 @@ class MainWindow(QMainWindow):
     def _refresh_journal_metrics(self):
         if self.data:
             self.journal.set_metrics(self._journal_metrics())
+            md = getattr(self, "market", None)
+            self.journal.set_market(md if md is not None and md.ticker == (self.data.ticker or "").upper() else None)
 
     def _save_analysis(self, analysis: str, body: dict):
         if self.data:
@@ -1419,6 +1487,8 @@ class MainWindow(QMainWindow):
         self.notes_page.set_company(self.data.cik, self.store.load_assumptions(self.data.cik, "notes"))
         self.journal.set_data(self.store.load_assumptions(self.data.cik, "journal"),
                               self.store.notes(self.data.cik, "journal"))
+        self.journal.set_log(self.store.load_assumptions(self.data.cik, "journal_log"))
+        self.journal.set_inversion(self.store.load_assumptions(self.data.cik, "inversion"))
         self.own.set_company(self.data.cik, self.data.ticker, self.data.name, self.data.filings,
                              (self.store.load_assumptions("_global", "watched_managers") or {}).get("ciks", []))
         self.news.set_company(self.data.cik, self.data.ticker, self.data.name, self.data.filings,
@@ -1922,6 +1992,21 @@ class MainWindow(QMainWindow):
         self.portfolio.show()
         self.portfolio.raise_()
         self.portfolio.refresh(fetch=False)
+
+    def open_data(self):
+        """DATA window (non-modal): FRED / BLS / BEA / Census / EIA series, pinned and linked to names and factors."""
+        if getattr(self, "data_win", None) is None:
+            from .data_window import DataWindow
+
+            def company():
+                d = self.data
+                return (d.cik, d.ticker or d.cik, self.store.load_assumptions(d.cik, "factors")) if d else None
+            self.data_win = DataWindow(self.store, company)
+            self.data_win.setWindowIcon(self.windowIcon())
+            self.data_win.resize(1340, 860)
+        self.data_win.reload()
+        self.data_win.show()
+        self.data_win.raise_()
 
     def open_settings(self) -> bool:
         ok = SettingsDialog(self.settings, self).exec() == QDialog.Accepted

@@ -1,0 +1,45 @@
+{
+ "realtime_start": "2026-12-31",
+ "realtime_end": "2026-12-31",
+ "order_by": "popularity",
+ "sort_order": "desc",
+ "count": 2,
+ "offset": 0,
+ "limit": 60,
+ "seriess": [
+  {
+   "id": "RSAFS",
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "title": "Advance Retail Sales: Retail Trade and Food Services",
+   "observation_start": "1992-01-01",
+   "observation_end": "2026-11-01",
+   "frequency": "Monthly",
+   "frequency_short": "M",
+   "units": "Millions of Dollars",
+   "units_short": "Mil. of $",
+   "seasonal_adjustment": "Seasonally Adjusted",
+   "seasonal_adjustment_short": "SA",
+   "last_updated": "2026-12-16 08:31:02-06",
+   "popularity": 80,
+   "notes": "Advance estimates are based on a subsample."
+  },
+  {
+   "id": "RRSFS",
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "title": "Advance Real Retail and Food Services Sales",
+   "observation_start": "1992-01-01",
+   "observation_end": "2026-11-01",
+   "frequency": "Monthly",
+   "frequency_short": "M",
+   "units": "Millions of 1982-84 CPI Adjusted Dollars",
+   "units_short": "Mil. of 1982-84 CPI Adj. $",
+   "seasonal_adjustment": "Seasonally Adjusted",
+   "seasonal_adjustment_short": "SA",
+   "last_updated": "2026-12-16 08:31:05-06",
+   "popularity": 70,
+   "notes": ""
+  }
+ ]
+}

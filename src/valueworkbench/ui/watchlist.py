@@ -3,7 +3,8 @@
 All work on a name (overrides, mappings, assumptions, notes, targets) lives in the
 local database keyed by CIK, so reopening a name brings everything back. The list
 shows your price target and buy target next to the last price, and lights up a
-name when the price is at or below your buy target.
+name when the price is at or below your buy target. An amber "● 10-Q" after a ticker
+means a filing came out after you last saved some of your work on it (staleness_chip.py).
 """
 from __future__ import annotations
 
@@ -75,6 +76,7 @@ class Watchlist(QWidget):
         row.addWidget(b)
         lay.addLayout(row)
         self.current = None
+        self.stale = {}             # cik -> staleness.Staleness, set by the header chip's watcher
         self._migrate()
 
     def tickers(self) -> list[str]:
@@ -100,6 +102,11 @@ class Watchlist(QWidget):
         self.reload()
         self.saved_changed.emit()
 
+    def set_stale(self, marks: dict):
+        if marks != self.stale:
+            self.stale = dict(marks)
+            self.reload()
+
     def _hidden(self, cik: str) -> bool:
         return not self.is_saved(cik)
 
@@ -119,13 +126,15 @@ class Watchlist(QWidget):
         for i, (cik, ticker, name, price, buy, target) in enumerate(rows):
             unsaved = not self.is_saved(cik)
             s = status(price, buy, target)
-            cells = [ticker, f"{price:,.2f}" if price else "",
+            st = self.stale.get(cik)
+            cells = [f"{ticker}  ●{st.marker()}" if st else ticker, f"{price:,.2f}" if price else "",
                      f"{s['to_buy'] * 100:+.0f}%" if s["to_buy"] is not None else "",
                      f"{s['upside'] * 100:+.0f}%" if s["upside"] is not None else ""]
             for j, text in enumerate(cells):
                 it = QTableWidgetItem(text)
                 it.setFont(self.mono)
                 it.setData(Qt.UserRole, cik)
+                it.setData(Qt.UserRole + 1, ticker)
                 it.setToolTip(f"{name}\nBuy target: {f'${buy:,.2f}' if buy else 'not set'}"
                               f"\nPrice target: {f'${target:,.2f}' if target else 'not set'}")
                 if j:
@@ -137,6 +146,9 @@ class Watchlist(QWidget):
                     f.setItalic(True)
                     it.setFont(f)
                     it.setToolTip("Open now but not saved: click + Add to Names (or ☆ in the header) to keep it here")
+                if j == 0 and st:
+                    it.setForeground(QBrush(QColor(theme.AMBER)))
+                    it.setToolTip(it.toolTip() + "\n\n" + st.summary())
                 if s["at_buy"]:
                     it.setBackground(QBrush(QColor(theme.ACCENT_DIM)))
                     it.setToolTip(it.toolTip() + "\nAt or below your buy target")
@@ -157,7 +169,7 @@ class Watchlist(QWidget):
     def _clicked(self, row: int, _col: int):
         it = self.table.item(row, 0)
         if it and it.data(Qt.UserRole) != self.current:
-            self.open_ticker.emit(it.text())
+            self.open_ticker.emit(it.data(Qt.UserRole + 1) or it.text())
 
     def _menu(self, pos):
         it = self.table.itemAt(pos)

@@ -1,0 +1,23 @@
+{
+ "BEAAPI": {
+  "Request": {
+   "RequestParam": []
+  },
+  "Results": {
+   "ParamValue": [
+    {
+     "TableName": "T10101",
+     "Description": "Table 1.1.1. Percent Change From Preceding Period in Real Gross Domestic Product (A) (Q)"
+    },
+    {
+     "TableName": "T10105",
+     "Description": "Table 1.1.5. Gross Domestic Product (A) (Q)"
+    },
+    {
+     "TableName": "T20305",
+     "Description": "Table 2.3.5. Personal Consumption Expenditures by Major Type of Product (A) (Q)"
+    }
+   ]
+  }
+ }
+}

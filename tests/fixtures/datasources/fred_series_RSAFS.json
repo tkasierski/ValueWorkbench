@@ -1,0 +1,12 @@
+{
+ "seriess": [
+  {
+   "id": "RSAFS",
+   "title": "Advance Retail Sales: Retail Trade and Food Services",
+   "frequency": "Monthly",
+   "units": "Millions of Dollars",
+   "seasonal_adjustment_short": "SA",
+   "notes": "Advance estimates are based on a subsample."
+  }
+ ]
+}

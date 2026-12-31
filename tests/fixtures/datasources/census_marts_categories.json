@@ -1,0 +1,13 @@
+{
+ "name": "category_code",
+ "label": "Category Code",
+ "predicateType": "string",
+ "values": {
+  "item": {
+   "44X72": "Retail Trade and Food Services: Total",
+   "722": "Food Services and Drinking Places",
+   "454": "Nonstore Retailers",
+   "44000": "Retail Trade: Total"
+  }
+ }
+}

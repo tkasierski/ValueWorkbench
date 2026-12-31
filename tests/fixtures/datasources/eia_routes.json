@@ -1,0 +1,23 @@
+{
+ "response": {
+  "id": "",
+  "name": "",
+  "routes": [
+   {
+    "id": "petroleum",
+    "name": "Petroleum",
+    "description": "EIA petroleum data: prices, crude reserves, production, refining."
+   },
+   {
+    "id": "natural-gas",
+    "name": "Natural Gas",
+    "description": "EIA natural gas data."
+   },
+   {
+    "id": "electricity",
+    "name": "Electricity",
+    "description": "EIA electricity survey data."
+   }
+  ]
+ }
+}

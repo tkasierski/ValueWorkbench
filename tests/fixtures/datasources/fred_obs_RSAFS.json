@@ -1,0 +1,799 @@
+{
+ "realtime_start": "2026-12-31",
+ "units": "lin",
+ "output_type": 1,
+ "file_type": "json",
+ "order_by": "observation_date",
+ "sort_order": "asc",
+ "count": 131,
+ "offset": 0,
+ "limit": 100000,
+ "observations": [
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2016-01-01",
+   "value": "521820"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2016-02-01",
+   "value": "523646"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2016-03-01",
+   "value": "525479"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2016-04-01",
+   "value": "527318"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2016-05-01",
+   "value": "."
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2016-06-01",
+   "value": "531016"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2016-07-01",
+   "value": "532875"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2016-08-01",
+   "value": "534740"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2016-09-01",
+   "value": "536611"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2016-10-01",
+   "value": "538489"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2016-11-01",
+   "value": "540374"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2016-12-01",
+   "value": "542265"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2017-01-01",
+   "value": "544163"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2017-02-01",
+   "value": "546068"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2017-03-01",
+   "value": "547979"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2017-04-01",
+   "value": "549897"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2017-05-01",
+   "value": "551822"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2017-06-01",
+   "value": "553753"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2017-07-01",
+   "value": "555691"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2017-08-01",
+   "value": "557636"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2017-09-01",
+   "value": "559588"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2017-10-01",
+   "value": "561546"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2017-11-01",
+   "value": "563512"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2017-12-01",
+   "value": "565484"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2018-01-01",
+   "value": "567463"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2018-02-01",
+   "value": "569449"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2018-03-01",
+   "value": "571442"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2018-04-01",
+   "value": "573443"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2018-05-01",
+   "value": "575450"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2018-06-01",
+   "value": "577464"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2018-07-01",
+   "value": "579485"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2018-08-01",
+   "value": "581513"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2018-09-01",
+   "value": "583548"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2018-10-01",
+   "value": "585591"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2018-11-01",
+   "value": "587640"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2018-12-01",
+   "value": "589697"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2019-01-01",
+   "value": "591761"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2019-02-01",
+   "value": "593832"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2019-03-01",
+   "value": "595911"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2019-04-01",
+   "value": "597996"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2019-05-01",
+   "value": "600089"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2019-06-01",
+   "value": "602189"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2019-07-01",
+   "value": "604297"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2019-08-01",
+   "value": "606412"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2019-09-01",
+   "value": "608535"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2019-10-01",
+   "value": "610665"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2019-11-01",
+   "value": "612802"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2019-12-01",
+   "value": "614947"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2020-01-01",
+   "value": "617099"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2020-02-01",
+   "value": "619259"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2020-03-01",
+   "value": "621426"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2020-04-01",
+   "value": "623601"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2020-05-01",
+   "value": "625784"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2020-06-01",
+   "value": "627974"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2020-07-01",
+   "value": "630172"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2020-08-01",
+   "value": "632378"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2020-09-01",
+   "value": "634591"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2020-10-01",
+   "value": "636812"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2020-11-01",
+   "value": "639041"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2020-12-01",
+   "value": "641277"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2021-01-01",
+   "value": "643522"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2021-02-01",
+   "value": "645774"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2021-03-01",
+   "value": "648034"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2021-04-01",
+   "value": "650303"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2021-05-01",
+   "value": "652579"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2021-06-01",
+   "value": "654863"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2021-07-01",
+   "value": "657155"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2021-08-01",
+   "value": "659455"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2021-09-01",
+   "value": "661763"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2021-10-01",
+   "value": "664079"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2021-11-01",
+   "value": "666403"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2021-12-01",
+   "value": "668736"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2022-01-01",
+   "value": "671076"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2022-02-01",
+   "value": "673425"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2022-03-01",
+   "value": "675782"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2022-04-01",
+   "value": "678147"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2022-05-01",
+   "value": "680521"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2022-06-01",
+   "value": "682903"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2022-07-01",
+   "value": "685293"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2022-08-01",
+   "value": "687691"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2022-09-01",
+   "value": "690098"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2022-10-01",
+   "value": "692513"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2022-11-01",
+   "value": "694937"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2022-12-01",
+   "value": "697370"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2023-01-01",
+   "value": "699810"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2023-02-01",
+   "value": "702260"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2023-03-01",
+   "value": "704718"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2023-04-01",
+   "value": "707184"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2023-05-01",
+   "value": "709659"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2023-06-01",
+   "value": "712143"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2023-07-01",
+   "value": "714636"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2023-08-01",
+   "value": "717137"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2023-09-01",
+   "value": "719647"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2023-10-01",
+   "value": "722166"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2023-11-01",
+   "value": "724693"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2023-12-01",
+   "value": "727230"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2024-01-01",
+   "value": "729775"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2024-02-01",
+   "value": "732329"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2024-03-01",
+   "value": "734892"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2024-04-01",
+   "value": "737464"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2024-05-01",
+   "value": "740045"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2024-06-01",
+   "value": "742636"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2024-07-01",
+   "value": "745235"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2024-08-01",
+   "value": "747843"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2024-09-01",
+   "value": "750461"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2024-10-01",
+   "value": "753087"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2024-11-01",
+   "value": "755723"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2024-12-01",
+   "value": "758368"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2025-01-01",
+   "value": "761022"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2025-02-01",
+   "value": "763686"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2025-03-01",
+   "value": "766359"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2025-04-01",
+   "value": "769041"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2025-05-01",
+   "value": "771733"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2025-06-01",
+   "value": "774434"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2025-07-01",
+   "value": "777144"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2025-08-01",
+   "value": "779864"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2025-09-01",
+   "value": "782594"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2025-10-01",
+   "value": "785333"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2025-11-01",
+   "value": "788082"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2025-12-01",
+   "value": "790840"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2026-01-01",
+   "value": "793608"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2026-02-01",
+   "value": "796385"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2026-03-01",
+   "value": "799173"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2026-04-01",
+   "value": "801970"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2026-05-01",
+   "value": "804777"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2026-06-01",
+   "value": "807594"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2026-07-01",
+   "value": "810420"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2026-08-01",
+   "value": "813257"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2026-09-01",
+   "value": "816103"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2026-10-01",
+   "value": "818959"
+  },
+  {
+   "realtime_start": "2026-12-31",
+   "realtime_end": "2026-12-31",
+   "date": "2026-11-01",
+   "value": "821826"
+  }
+ ]
+}

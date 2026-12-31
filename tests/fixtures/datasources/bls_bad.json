@@ -1,0 +1,8 @@
+{
+ "status": "REQUEST_NOT_PROCESSED",
+ "responseTime": 30,
+ "message": [
+  "Series does not exist for Series ZZBOGUS1"
+ ],
+ "Results": {}
+}

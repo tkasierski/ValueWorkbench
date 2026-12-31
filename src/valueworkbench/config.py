@@ -86,3 +86,39 @@ def _remember_ua(ua: str) -> None:
     if q is not None and ua:
         q.setValue("sec_user_agent", ua)
         q.sync()
+
+
+# ----- free data-source keys (DATA window) -----
+# Kept in their own file, not settings.json, so backups (which copy settings.json) never carry them.
+# On the browser server they can also come from environment variables (VWB_FRED_KEY, ...).
+DATA_KEY_SOURCES = ("fred", "bls", "bea", "census", "eia")
+
+
+def _data_keys_path() -> Path:
+    return data_dir() / "data_keys.json"
+
+
+def load_data_keys() -> dict:
+    keys = {}
+    try:
+        p = _data_keys_path()
+        if p.exists():
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            keys = {k: str(raw.get(k) or "").strip() for k in DATA_KEY_SOURCES if raw.get(k)}
+    except (OSError, ValueError):
+        keys = {}
+    for k in DATA_KEY_SOURCES:
+        env = os.environ.get(f"VWB_{k.upper()}_KEY", "").strip()
+        if env and not keys.get(k):
+            keys[k] = env
+    return keys
+
+
+def save_data_keys(keys: dict) -> None:
+    clean = {k: str(keys.get(k) or "").strip() for k in DATA_KEY_SOURCES if str(keys.get(k) or "").strip()}
+    p = _data_keys_path()
+    p.write_text(json.dumps(clean, indent=2), encoding="utf-8")
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
