@@ -11,6 +11,7 @@ from .edgar import successor
 from .edgar.client import EdgarClient
 from .edgar.checks import Check, run_checks
 from .edgar.mapping import map_rows
+from .edgar.segments import one_date_per_year
 from .edgar.statements import StatementSet, build, detect_basis
 from .store import Store
 
@@ -121,7 +122,7 @@ def load_company(ticker_or_cik: str, settings: Settings, store: Store, refresh: 
                        factmod.tag_labels(raw.payload), predecessor=prev)
     data.adr_ratio, data.adr_info = adr_ratio(client, cik, ticker, facts)
     rebuild(data, settings, store)
-    data.segments = store.segment_rows(cik)
+    data.segments = one_date_per_year(store.segment_rows(cik), data.statements)
     try:
         data.filings = client.filings(cik, max_age_days=0 if refresh else 0.5)
         if prev:

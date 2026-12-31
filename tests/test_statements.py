@@ -120,3 +120,41 @@ def test_split_restatement_puts_old_years_on_todays_basis():
     assert len(ev) == 1 and ev[0][1] == pytest.approx(4.0) and ev[0][0] == f("2020-10-30")
     # one year moving by a ratio is an ordinary restatement, not a split
     assert _split_events(t[t["end"] != f("2019-09-28")]) == []
+
+
+def _facts(years):
+    """[(end, filed, revenue, assets)] -> flattened 10-K facts."""
+    import pandas as pd
+    rows = []
+    for end, filed, rev, assets in years:
+        e = pd.Timestamp(end)
+        base = {"taxonomy": "us-gaap", "unit": "USD", "end": e, "form": "10-K", "fy": e.year, "fp": "FY",
+                "filed": pd.Timestamp(filed), "accn": filed, "frame": None}
+        rows.append(base | {"tag": "Revenues", "start": e - pd.Timedelta(days=363), "days": 363.0, "val": rev})
+        if assets is not None:
+            rows.append(base | {"tag": "Assets", "start": pd.NaT, "days": float("nan"), "val": assets})
+    return pd.DataFrame(rows)
+
+
+def test_one_fiscal_year_filed_under_two_dates_is_one_column():
+    # Blue Bird: fiscal 2022 ended 2022-10-01, but the 10-K filed in 2024 dates it 2022-09-30
+    st = build(_facts([("2021-10-02", "2021-12-15", 684.0, 370.0), ("2022-10-01", "2022-12-12", 800.6, 365.0),
+                       ("2022-09-30", "2024-11-25", 800.6, None), ("2023-09-30", "2023-12-11", 1132.8, 418.0)]))
+    assert st.fy_labels() == ["FY2021", "FY2022", "FY2023"]
+    assert st.value("Revenue", "FY2022") == 800.6 and st.value("Assets", "FY2022") == 365.0
+    assert [str(p.end.date()) for p in st.periods][1] == "2022-10-01"
+
+
+def test_year_ending_in_first_days_of_january_belongs_to_the_year_before():
+    # JNJ: fiscal 2021 ended 2022-01-02 and fiscal 2022 ended 2023-01-01; Snap-on's 2022 ended 2022-12-31
+    st = build(_facts([("2021-01-02", "2021-02-15", 100.0, 1.0), ("2022-01-01", "2022-02-15", 110.0, 2.0),
+                       ("2022-12-31", "2023-02-15", 120.0, 3.0), ("2023-12-30", "2024-02-15", 130.0, 4.0)]))
+    assert st.fy_labels() == ["FY2020", "FY2021", "FY2022", "FY2023"]
+    assert [st.value("Revenue", p) for p in st.fy_labels()] == [100.0, 110.0, 120.0, 130.0]
+
+
+def test_changed_year_end_never_repeats_a_label():
+    import pandas as pd
+    from valueworkbench.edgar.fiscal import fiscal_years
+    ends = [pd.Timestamp(e) for e in ("2021-01-30", "2022-01-29", "2022-12-31", "2023-12-31")]
+    assert [fiscal_years(ends)[e] for e in ends] == [2020, 2021, 2022, 2023]

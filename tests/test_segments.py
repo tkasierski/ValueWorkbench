@@ -101,3 +101,40 @@ def test_overlapping_breakdowns_are_separated():
     assert ("Dogs", 1) in first["rows"] and ("Swine", 1) in first["rows"]
     assert sorted(second["top"]) == ["Other pharma", "Parasiticides", "Vaccines"]
     assert b["other"] == ["Contract mfg"]
+
+
+def _blue_bird():
+    """Fiscal 2022 is dated 2022-10-01 in two 10-Ks and 2022-09-30 in the one filed in 2024."""
+    rows = []
+    for filed, ends in [("2022-12-12", ["2021-10-02", "2022-10-01"]), ("2023-12-11", ["2022-10-01", "2023-09-30"]),
+                        ("2024-11-25", ["2022-09-30", "2023-09-30", "2024-09-28"])]:
+        for end in ends:
+            for member, v in (("Diesel buses", 300e6), ("Parts", 100e6)):
+                rows.append((filed, "10-K", filed, "product", member, member, "us-gaap_Revenues", "x", end, "D",
+                             v + int(end[:4]), -3))
+    return pd.DataFrame(rows, columns=S.SEG_COLUMNS)
+
+
+def test_one_fiscal_year_filed_under_two_dates_is_one_column():
+    seg = S.one_date_per_year(_blue_bird())
+    t = S.view_table(seg, "product", "Revenue", "$mm", 6)["table"]
+    assert list(t.columns) == ["FY2021", "FY2022", "FY2023", "FY2024"]
+    assert t.loc["Parts", "FY2022"] == 100e6 + 2022
+
+
+def test_page_shows_figures_even_if_a_label_repeats(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    from valueworkbench.ui.segments_page import SegmentsPage
+    real = S.view_table
+
+    def repeated(*a, **k):
+        r = real(*a, **k)
+        r["table"].columns = ["FY2022", "FY2022"] + list(r["table"].columns)[2:]
+        return r
+    monkeypatch.setattr(S, "view_table", repeated)
+    page = SegmentsPage()
+    page.set_data(S.one_date_per_year(_blue_bird()), None)
+    cells = [[page.table.item(i, j).text() for j in range(4)] for i in range(2)]
+    assert cells == [["300"] * 4, ["100"] * 4]
