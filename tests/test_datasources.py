@@ -183,6 +183,7 @@ def test_census(home):
     hits = c.search("nonstore")
     assert "marts:454:SM:SA" in [h.id for h in hits]
     assert any(h.id == "m3:NXA:NO:SA" for h in c.search("capital goods"))
+    c = DS.client("census", {"census": "test-key"}, FakeSession())     # downloading needs a key
     s = c.fetch("marts:44X72:SM:SA")
     assert s.title.startswith("Advance retail sales") and s.units == "Millions of dollars"
     assert all(v > 1000 for _, v in s.observations)                    # sampling-error rows dropped
@@ -341,3 +342,17 @@ def test_data_window(home, qapp):
     ids = [p["id"] for p in store.load_assumptions("_global", DS.ANALYSIS)["pinned"]]
     assert "NIPA:T10105:2:Q" in ids
     store.close()
+
+
+def test_abbreviations_match_both_ways_and_census_download_needs_key():
+    import pytest as _pt
+    from valueworkbench.datasources import key_status
+    from valueworkbench.datasources.base import NeedKey, matches
+    from valueworkbench.datasources.catalog import BLS, search_catalog
+    from valueworkbench.datasources.census import Census
+    assert search_catalog(BLS, "bls", "consumer price index") == search_catalog(BLS, "bls", "CPI")
+    assert matches("cpi", "Consumer Price Index for all urban consumers")
+    with _pt.raises(NeedKey):
+        Census("").fetch("marts:44X72:SM:SA")
+    label = dict(key_status({}))
+    assert any("downloading needs" in v for v in label.values())

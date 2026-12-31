@@ -478,6 +478,9 @@ def fiscal_years(result: "ModelResult", last_fy_label: str, last_fy_end: date, n
     m0 = {"revenue": ltm.get("revenue"), "ebit": ltm.get("ebit"),
           "eps": (ltm.get("net_income") / sh0) if ltm.get("net_income") is not None and sh0 else None,
           "cfps": None, "bvps": (ltm.get("equity") / sh0) if ltm.get("equity") and sh0 else None}
+    if ltm.get("fcff") is not None and sh0:     # LTM free cash flow to equity, same basis as the forecast
+        ati = (ltm.get("debt") or 0.0) * (result.capital.get("kd_after") or 0.0)
+        m0["cfps"] = (ltm["fcff"] - ati) / sh0
     out = []
     for i in range(n):
         t = i + 1          # FY i+1 ends d + i years after LTM: (1-d) of model year i, d of model year i+1

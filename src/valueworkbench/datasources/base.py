@@ -170,7 +170,8 @@ class Http:
 
 
 class Client:
-    """search(query) -> [Hit]; fetch(id) -> Series. `needs_key`: True, False or "optional"."""
+    """search(query) -> [Hit]; fetch(id) -> Series. `needs_key`: True, False, "optional", or "fetch"
+    (searching works without one, downloading needs it)."""
     name = ""
     key_name = ""          # what the user signs up for
     signup = ""            # where (no clickable link: plain words)
@@ -180,8 +181,8 @@ class Client:
         self.key = (key or "").strip()
         self.http = Http(self.name, session)
 
-    def need_key(self):
-        if self.needs_key is True and not self.key:
+    def need_key(self, fetching: bool = False):
+        if (self.needs_key is True or (fetching and self.needs_key == "fetch")) and not self.key:
             raise NeedKey(f"{self.name}: add a free {self.key_name} in Settings ({self.signup}).")
 
     def search(self, query: str) -> list[Hit]:
@@ -191,9 +192,25 @@ class Client:
         raise NotImplementedError
 
 
+SYNONYMS = [("cpi", "consumer price index"), ("ppi", "producer price index"), ("eci", "employment cost index"),
+            ("jolts", "job openings"), ("pce", "personal consumption expenditures"), ("gdp", "gross domestic product"),
+            ("payrolls", "nonfarm employment"), ("payroll", "nonfarm"), ("unemployment", "jobless"),
+            ("wti", "west texas intermediate"), ("m3", "factory orders"), ("marts", "retail sales"),
+            ("capex", "capital goods"), ("housing starts", "new residential construction"), ("ip", "industrial production")]
+
+
 def matches(query: str, *texts: str) -> bool:
+    """Every word of the query appears in the texts. Common abbreviations count both ways (CPI = consumer price
+    index), so "consumer price index" finds a series titled CPI-U."""
     words = [w for w in re.split(r"\s+", query.lower().strip()) if w]
     hay = " ".join(t or "" for t in texts).lower()
+    extra = []
+    for short, long in SYNONYMS:
+        if re.search(rf"\b{re.escape(short)}\b", hay):
+            extra.append(long)
+        if long in hay:
+            extra.append(short)
+    hay = hay + " " + " ".join(extra)
     return bool(words) and all(w in hay for w in words)
 
 

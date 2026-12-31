@@ -227,7 +227,7 @@ class KeysDialog(QDialog):
             cls = DS.SOURCES[s]
             box = QLineEdit(keys.get(s, ""))
             box.setEchoMode(QLineEdit.Password)
-            need = "required" if cls.needs_key is True else "optional"
+            need = "required" if cls.needs_key is True else ("needed to download" if cls.needs_key == "fetch" else "optional")
             box.setPlaceholderText(f"{need}  ·  {cls.signup}")
             box.setToolTip(f"{cls.key_name}. Where: {cls.signup}.")
             self.boxes[s] = box

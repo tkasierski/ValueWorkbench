@@ -47,6 +47,8 @@ def key_status(keys: dict | None = None) -> list[tuple[str, str]]:
             out.append((LABELS[s], "key set"))
         elif cls.needs_key is True:
             out.append((LABELS[s], f"needs a free {cls.key_name}: {cls.signup}"))
+        elif cls.needs_key == "fetch":
+            out.append((LABELS[s], f"search works without a key; downloading needs a free {cls.key_name}: {cls.signup}"))
         else:
             out.append((LABELS[s], "works without a key; " + cls.key_name))
     return out

@@ -62,3 +62,10 @@ def test_rank_row():
     assert r["since_return"] == pytest.approx(0.25) and r["since_vs_spy"] == pytest.approx(0.20)
     assert r["too_hard"]
     assert rank.scenario_value({})[0] is None
+
+
+def test_first_fiscal_year_has_cash_flow_per_share(st):  # noqa: F811
+    r = dcf.compute(st, template_assumptions())
+    fys = [p for p in st.periods if p.kind == "FY"]
+    mine = dcf.fiscal_years(r, fys[-1].label, fys[-1].end.date())
+    assert all(m["cfps"] is not None for m in mine)

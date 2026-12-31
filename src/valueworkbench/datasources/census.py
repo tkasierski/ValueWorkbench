@@ -5,7 +5,7 @@ API: api.census.gov/data/timeseries/eits/<program>?get=cell_value,time_slot_id,e
 The reply is a JSON table whose first row is the header. A series ID here is
 "program:category_code:data_type_code:SA|NSA", e.g. marts:44X72:SM:SA (retail and food services).
 Search covers a bundled list of popular indicators plus, live, the category list each program
-publishes (variables/category_code.json). A free Census key is recommended (and some datasets now ask for one).
+publishes (variables/category_code.json). Searching works without a key; downloading a series needs a free Census API key (the API refuses without one).
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ class Census(Client):
     name = "Census"
     key_name = "Census API key"
     signup = "Census Data API: Request a Key page on census.gov"
-    needs_key = "optional"
+    needs_key = "fetch"      # search works without one; the EITS download refuses requests without a key
 
     def __init__(self, key: str = "", session=None):
         super().__init__(key, session)
@@ -83,6 +83,7 @@ class Census(Client):
         return hits
 
     def fetch(self, sid: str) -> Series:
+        self.need_key(fetching=True)
         prog, cat, dt, sa = parse_id(sid)
         sid = f"{prog}:{cat}:{dt}:{sa}"
         params = {"get": "cell_value,time_slot_id,error_data,category_code,data_type_code,seasonally_adj",
