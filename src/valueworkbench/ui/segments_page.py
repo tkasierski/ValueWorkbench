@@ -196,6 +196,7 @@ class SegmentsPage(PanelPage):
             self.bd_box.blockSignals(False)
         t, kind, cagr = r["table"], r["kind"], r["cagr"]
         cols = list(t.columns) + (list(cagr.columns) if cagr is not None else [])
+        n_t = len(t.columns)       # cells go by position: a repeated label must not blank the table
         self.table.clear()
         self.table.setRowCount(len(t.index))
         self.table.setColumnCount(len(cols))
@@ -203,9 +204,9 @@ class SegmentsPage(PanelPage):
         self.table.setVerticalHeaderLabels([str(x) for x in t.index])
         special = {"Sum of these lines", "Reported total", "Difference (corporate, eliminations, other)"}
         for i, name in enumerate(t.index):
-            for j, c in enumerate(cols):
-                v = t.loc[name, c] if c in t.columns else cagr.loc[name, c]
-                is_pct = kind == "%" or c not in t.columns
+            for j in range(len(cols)):
+                v = t.iat[i, j] if j < n_t else cagr.iat[i, j - n_t]
+                is_pct = kind == "%" or j >= n_t
                 text = "" if v is None or (isinstance(v, float) and math.isnan(v)) else (
                     f"{v * 100:,.1f}%" if is_pct else (f"({abs(v) / 1e6:,.0f})" if v < 0 else f"{v / 1e6:,.0f}"))
                 it = QTableWidgetItem(text)
@@ -214,7 +215,7 @@ class SegmentsPage(PanelPage):
                 if name in special:
                     it.setForeground(QColor(theme.MUTED if name != "Difference (corporate, eliminations, other)"
                                             else theme.AMBER))
-                if c not in t.columns:
+                if j >= n_t:
                     it.setForeground(QColor(theme.BLUE))
                 elif str(name).startswith("    "):
                     it.setForeground(QColor(theme.MUTED))

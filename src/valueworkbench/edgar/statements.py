@@ -27,6 +27,7 @@ import dataclasses
 import pandas as pd
 
 from . import ifrs as ifrsmod
+from .fiscal import fiscal_year, fiscal_years, same_year
 from .taxonomy import DURATION, INSTANT, LineItem, STATEMENTS, all_items, by_key
 
 ANNUAL_MIN_DAYS, ANNUAL_MAX_DAYS = 340, 380
@@ -390,12 +391,21 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
         fy_ends = set(annual.get(key, {}))
         if fy_ends:
             break
+    # One year filed under two dates a few days apart: keep the better-filled date, and use the other's
+    # figures only where it has none (each Source keeps the date it was filed under).
+    strays = same_year({e: sum(e in v for v in annual.values()) for e in fy_ends})
+    for vals in annual.values():
+        for stray, end in strays.items():
+            if stray in vals:
+                vals.setdefault(end, vals[stray])
+    fy_ends -= set(strays)
     all_ends = sorted(fy_ends)[-(years + LOOKBACK_YEARS):]
     fy_ends_sorted = all_ends[-years:]
     last_fy_end = fy_ends_sorted[-1] if fy_ends_sorted else None
 
-    lookback = [Period(f"FY{e.year}", "FY", e, e.year) for e in all_ends[:-years] if e not in fy_ends_sorted]
-    periods = [Period(f"FY{e.year}", "FY", e, e.year) for e in fy_ends_sorted]
+    fy_of = fiscal_years(all_ends)
+    lookback = [Period(f"FY{fy_of[e]}", "FY", e, fy_of[e]) for e in all_ends[:-years] if e not in fy_ends_sorted]
+    periods = [Period(f"FY{fy_of[e]}", "FY", e, fy_of[e]) for e in fy_ends_sorted]
     cells: dict[tuple[str, str], Cell] = {}
     for i in items:
         for p in lookback + periods:
@@ -467,7 +477,7 @@ def build(facts: pd.DataFrame, cik: str = "", name: str = "", years: int = 10,
             why = ("LTM equals the latest fiscal year: 20-F / 40-F filers file no 10-Q (6-K interim reports "
                    "carry no XBRL)." if basis.foreign else "LTM equals the latest fiscal year (no newer 10-Q).")
             for i in items:
-                src = cells[(i.key, f"FY{last_fy_end.year}")]
+                src = cells[(i.key, f"FY{fy_of[last_fy_end]}")]
                 cells[(i.key, ltm.label)] = Cell(src.value, list(src.sources),
                                                  warnings=[why] if src.value is not None else [])
         periods.append(ltm)
@@ -569,7 +579,7 @@ def _foreign_notes(facts, basis: Basis, st: StatementSet, adr) -> list[str]:
     for unit, g in t.groupby("unit"):
         if unit == basis.currency:
             continue
-        missing = sorted({e.year for e in g["end"] if e not in shown})
+        missing = sorted({fiscal_year(e) for e in g["end"] if e not in shown})
         if missing:
             other[str(unit)] = set(missing)
     for unit, ys in other.items():
@@ -637,7 +647,7 @@ def to_edgar_raw(facts: pd.DataFrame, statements: StatementSet, keys: list[str] 
     for key in keys or [i.key for i in all_items() if i.tags]:
         item = keyed[key]
         for end, (val, _) in sorted(annual_values(facts, item, basis).items()):
-            rows.append((key, "FY", end.year, end, val))
+            rows.append((key, "FY", fiscal_year(end), end, val))
         for role, cell in statements.ltm_parts.get(key, {}).items():
             end = pd.Timestamp(cell.sources[0].end)
             rows.append((key, role, end.year, end, cell.value))

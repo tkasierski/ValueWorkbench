@@ -18,6 +18,8 @@ import re
 
 import pandas as pd
 
+from .fiscal import fiscal_year, fiscal_years, same_year
+
 AXES = {"StatementBusinessSegmentsAxis": "segment", "ProductOrServiceAxis": "product",
         "StatementGeographicalAxis": "geography"}
 AXIS_LABELS = {"segment": "Business segments", "product": "Products & services", "geography": "Geography"}
@@ -94,6 +96,20 @@ def _norm_label(label: str) -> str:
     words = re.findall(r"[a-z0-9]+", (label or "").lower())
     words = [w[:-1] if w.endswith("s") and len(w) > 3 else w for w in words]
     return " ".join(w for w in words if w not in ("and", "the", "of", "member", "segment"))
+
+
+def one_date_per_year(seg: pd.DataFrame, st=None) -> pd.DataFrame:
+    """Put a fiscal year that 10-Ks date a few days apart (see edgar/fiscal.py) on one end date:
+    the one the statements use, else the one most 10-Ks use."""
+    if seg is None or seg.empty:
+        return seg
+    fixed = [p.end.date().isoformat() for p in st.lookback + st.periods if p.kind == "FY"] if st else []
+    strays = same_year(seg[seg["ptype"] == "D"].groupby("end")["accn"].nunique().to_dict(), fixed)
+    if not strays:
+        return seg
+    out = seg.copy()
+    out["end"] = out["end"].map(lambda e: strays.get(e, e))
+    return out
 
 
 def link_renamed(s: pd.DataFrame, tol: float = 0.03) -> dict[str, str]:
@@ -233,12 +249,11 @@ def view_table(seg: pd.DataFrame, axis: str, metric: str, view: str, years: int,
     t = base[cols]
     t = t[t.notna().any(axis=1)]
 
+    known = {p.end.date().isoformat(): p.label for p in st.lookback + st.periods if p.kind == "FY"} if st else {}
+    fy_of = fiscal_years(base.columns)
+
     def label(end: str) -> str:
-        if st is not None:
-            for p in st.periods:
-                if p.kind == "FY" and p.end.date().isoformat() == end:
-                    return p.label
-        return f"FY{end[:4]}"
+        return known.get(end) or f"FY{fy_of.get(end, fiscal_year(end))}"
 
     total_key = TOTAL_KEYS.get(metric)
     reported = pd.Series({c: (st.value(total_key, label(c)) if st is not None and total_key else None) for c in cols},
