@@ -56,7 +56,8 @@ STATEMENT_NAMES = {"IS": "Income", "BS": "Balance", "CF": "Cash flow"}
 # check the numbers, then write it down. The group bar picks a group; the tab bar shows its pages.
 GROUPS = [("BUSINESS", ["OVERVIEW", "SEGMENTS", "MOAT", "MANAGEMENT", "OWNERSHIP"]),
           ("WHAT MATTERS", ["WHERE TO CARE", "CRITICAL FACTORS", "NEWS"]),
-          ("VALUATION", ["BUFFETT STYLE", "MODEL", "REVERSE DCF", "BASE RATES", "THEORETICAL LOSS", "COMPS"]),
+          ("VALUATION", ["BUFFETT STYLE", "MODEL", "REVERSE DCF", "BASE RATES", "THEORETICAL LOSS", "COMPS",
+                         "P/E VS MARKET"]),
           ("FINANCIALS", ["FINANCIALS", "RATIOS"]),
           ("SUMMARY", ["SUMMARY"]),
           ("RECORD", ["DOCUMENTS", "NOTES", "JOURNAL"])]
@@ -522,6 +523,8 @@ class MainWindow(QMainWindow):
                                           (self.rdcf.sol or {}).get("projection") if self.rdcf.sol else None)
         self.base_rates.changed.connect(lambda body: self._save_analysis("base_rates", body))
         self._md = None
+        from .market_pe_page import MarketPePage
+        self.market_pe = MarketPePage(self.settings.sec_user_agent)
         from ..ownership import OwnershipClient
         self.own = OwnershipPage(OwnershipClient(self.settings.sec_user_agent or "ValueWorkbench user@example.com"))
         self.own.watch_changed.connect(lambda ciks: self.store.save_assumptions("_global", "watched_managers",
@@ -540,7 +543,7 @@ class MainWindow(QMainWindow):
         self.notes_page = NotesPage(self.store)
         self.tloss = TheoreticalLossPage()
         self.tloss.changed.connect(lambda body: self._save_analysis("theoretical_loss", body))
-        built = {"BASE RATES": self.base_rates, "THEORETICAL LOSS": self.tloss, "NOTES": self.notes_page, "JOURNAL": self.journal, "OWNERSHIP": self.own, "REVERSE DCF": self.rdcf, "NEWS": self.news, "DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
+        built = {"P/E VS MARKET": self.market_pe, "BASE RATES": self.base_rates, "THEORETICAL LOSS": self.tloss, "NOTES": self.notes_page, "JOURNAL": self.journal, "OWNERSHIP": self.own, "REVERSE DCF": self.rdcf, "NEWS": self.news, "DOCUMENTS": self.docs, "MANAGEMENT": self.mgmt, "WHERE TO CARE": self.wtc, "CRITICAL FACTORS": self.factors, "OVERVIEW": self.overview, "SEGMENTS": self.segments, "BUFFETT STYLE": self.buffett,
                  "MODEL": self.model, "MOAT": self.moat, "RATIOS": self.ratios, "COMPS": self.comps,
                  "SUMMARY": self.summary, "FINANCIALS": body}
         for name, _ in FUNCTIONS:
@@ -975,6 +978,7 @@ class MainWindow(QMainWindow):
             self.syncer.close()
         self.comps.wait()
         self.own.wait()
+        self.market_pe.wait()
         for name in ("_thread", "_mthread", "_pthread"):
             t = getattr(self, name, None)
             if t is not None and t.isRunning():
@@ -1224,6 +1228,7 @@ class MainWindow(QMainWindow):
             self._refresh_model_result()
         self._md = md
         self.rdcf.set_model(self.model.result, md)
+        self.market_pe.set_market(md)
         self._refresh_moat()
         self.summary.set_market(md)
         self.mgmt.set_market(md)
@@ -1480,6 +1485,7 @@ class MainWindow(QMainWindow):
         self.rdcf.set_model(self.model.result, None)
         self.base_rates.set_company(self.data.profile, self.store.load_assumptions(self.data.cik, "base_rates"))
         self.base_rates.set_model(self.model.result, None)
+        self.market_pe.set_company(self.data.cik, self.data.ticker, self.data.facts, self.data.statements)
         self._refresh_moat()
         self.summary.set_data(self.data.statements, self.data.profile)
         self.summary.request_refresh()
@@ -2055,6 +2061,7 @@ class MainWindow(QMainWindow):
         if ok and hasattr(self, "docs") and self.settings.sec_user_agent:
             self.docs.sec.ua = self.settings.sec_user_agent
             self.own.client.ua = self.settings.sec_user_agent
+            self.market_pe.user_agent = self.settings.sec_user_agent
         if ok and self.data:
             self.statusBar().showMessage("Settings saved. Reload to apply.")
         return ok
