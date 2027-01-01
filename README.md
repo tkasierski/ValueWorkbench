@@ -92,6 +92,22 @@ shipped in `src/valueworkbench/data/base_rates.csv.gz`. Rebuild it any time (a f
 (slower). The build log lists every revenue value dropped as a tagging error (a lone year 10x off both
 neighbours).
 
+## P/E vs market (VALUATION > P/E VS MARKET)
+
+The stock's trailing GAAP P/E beside the S&P 500's and Russell 2000's, monthly for ten years, and the ratio
+between them now against its own 5- and 10-year median and range. It keeps itself current; nothing is pulled by hand.
+
+- **S&P 500:** Robert Shiller's index level and trailing GAAP earnings, from the public-domain monthly copy at
+  [datasets/s-and-p-500](https://github.com/datasets/s-and-p-500).
+- **Russell 2000:** no free history exists, so it's built from SEC filings: the iShares Russell 2000 ETF's quarterly
+  holdings (Form N-PORT, earlier N-Q) and each holding's reported net income. Profitable companies only; with losses
+  counted the figure is often enormous or negative. The same method run on the S&P 500 fund lands 4% from
+  Shiller's figure on average over 29 quarters (worst: 15%, March 2021), so read the Russell figure as an estimate.
+
+2016 onward ships in `data/index_pe.csv.gz`. When the fund files a new quarter (about two months after it ends), the
+app works that quarter out from SEC in the background, in about half a minute. To rebuild the whole history:
+`python scripts/build_index_pe.py --user-agent "Your Name you@example.com" --companyfacts-zip companyfacts.zip`.
+
 ## Layout
 
 ```
