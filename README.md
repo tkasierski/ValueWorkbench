@@ -101,8 +101,8 @@ between them now against its own 5- and 10-year median and range. It keeps itsel
   [datasets/s-and-p-500](https://github.com/datasets/s-and-p-500).
 - **Russell 2000:** no free history exists, so it's built from SEC filings: the iShares Russell 2000 ETF's quarterly
   holdings (Form N-PORT, earlier N-Q) and each holding's reported net income. Profitable companies only; with losses
-  counted the figure is often enormous or negative. The same method run on the S&P 500 fund tracks Shiller's
-  figure closely, which is the check that it works.
+  counted the figure is often enormous or negative. The same method run on the S&P 500 fund lands 4% from
+  Shiller's figure on average over 29 quarters (worst: 15%, March 2021), so read the Russell figure as an estimate.
 
 2016 onward ships in `data/index_pe.csv.gz`. When the fund files a new quarter (about two months after it ends), the
 app works that quarter out from SEC in the background, in about half a minute. To rebuild the whole history:
